@@ -20,7 +20,8 @@ All responses are produced from the local raw store, Tantivy index, event log, a
 - `GET /api/killID/{id}/` — one-element ESI-plus-`zkb` array.
 - `GET /api/stats/{entityType}/{id}/{kills|isk}/` — local entity counts, values, points, and top-value IDs.
 - `GET /api/prices/{typeID}/` and `/api/prices/date/{YYYY-MM-DD}/` — price-compatible `0.01` responses until prices are imported.
-- `GET /api/version/`, `/api/recentactivity/`, `/api/supers/`, `/api/related/{systemID}/{time}/`, `/api/character-title/{uuid}/`.
+- `GET /api/version/`, `/api/recentactivity/`, `/api/supers/`, `/api/character-title/{uuid}/`.
+- `GET /api/related/{systemID}/{time}/` — related battle report. The report uses one `teamA` for all records and an empty `teamB`; it does not yet perform full battle clustering.
 - `GET /cache/bypass/healthcheck/` — local store health response.
 - `GET /api/history/{YYYYMMDD}/`, `/api/history/{YYYYMMDD}.json`, `/api/history/raw/{YYYYMMDD}.json` — UTC daily ID/hash and raw archives.
 
@@ -89,9 +90,9 @@ Feed records contain the ESI body and hash with the store sequence. Poll URLs us
 ## killmail.stream
 
 - `GET /poll/{queueID}` — up to 100 records, default 60-second long poll. `stream=full` includes `zkb`; `stream=fast` omits it. Responses are bare arrays.
-- `GET /listen.php?queueID=...` — RedisQ-compatible zero/one package, default 10-second long poll. Empty responses are `{"package":null}`; packages contain only `killID` and `zkb`.
+- `GET /listen.php?queueID=...` — RedisQ-compatible zero/one package, default 10-second long poll. Empty responses are `{"package":null}`; packages contain `killID`, the raw ESI `killmail`, and `zkb`.
 
-Queue IDs are 1–128 bytes. Full and fast positions are independent. Positions are held in memory for 24 hours and reseed at the current event head after expiry or service restart. `ttw=0` disables waiting. The actual `/websocket/{queueID}` route is not required by this layer.
+Queue IDs are 1–128 bytes. Full and fast positions are independent. Positions are held in memory for 24 hours and reseed at the current event head after expiry or service restart. At most 100,000 cursors are retained, with the oldest cursor evicted when the cap is reached. `ttw=0` disables waiting. The actual `/websocket/{queueID}` route is not required by this layer.
 
 ## SocketKill
 
@@ -107,7 +108,7 @@ SocketKill search uses `pageSize:50`, `total`, `hasMore`, and `hasPrev`. Unresol
 
 ### Engine.IO HTTP polling
 
-`GET` and `POST /socket.io/` support `EIO=4&transport=polling`: handshake, namespace connection, ping/pong, record separators, `raw-kill` events, and close. A raw event includes the kill ID and an ESI URL containing its hash. Unknown sessions return HTTP 400 with `{"code":1,"message":"Session ID unknown"}`.
+`GET` and `POST /socket.io/` support `EIO=4&transport=polling`: handshake, namespace connection, ping/pong, record separators, `raw-kill` events, and close. A raw event includes the kill ID and an ESI URL containing its hash. Unknown sessions return HTTP 400 with `{"code":1,"message":"Session ID unknown"}`. Socket.IO sessions are capped at 100,000, with 60-second idle expiry and oldest-session eviction at capacity.
 
 Only the actual WebSocket upgrade is excluded; no WebSocket transport is required.
 
