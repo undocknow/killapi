@@ -37,6 +37,13 @@ impl LocalizedName {
 }
 
 #[derive(Debug, Deserialize)]
+struct PositionRow {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[derive(Debug, Deserialize)]
 struct SystemRow {
     #[serde(rename = "_key")]
     id: u32,
@@ -47,6 +54,16 @@ struct SystemRow {
     name: LocalizedName,
     #[serde(rename = "securityClass", default)]
     _security_class: Option<serde_json::Value>,
+    #[serde(rename = "securityStatus", alias = "security", default)]
+    security: Option<f64>,
+    #[serde(default)]
+    position: Option<PositionRow>,
+    #[serde(default)]
+    x: Option<f64>,
+    #[serde(default)]
+    y: Option<f64>,
+    #[serde(default)]
+    z: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +91,8 @@ struct TypeRow {
     name: LocalizedName,
     #[serde(default)]
     published: Option<bool>,
+    #[serde(rename = "metaGroupID", default)]
+    meta_group: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -164,6 +183,19 @@ pub fn parse_archive(path: &Path, build_hint: Option<u64>) -> Result<Dims> {
     let mut dims = Dims::new(build.context("SDE build number is missing")?);
     read_lines(&mut archive, "mapSolarSystems.jsonl", |line| {
         let row: SystemRow = serde_json::from_slice(line)?;
+        if let Some(security) = row.security {
+            dims.security.insert(row.id, security);
+        }
+        let coordinates = row
+            .position
+            .map(|position| (position.x, position.y, position.z))
+            .or_else(|| match (row.x, row.y, row.z) {
+                (Some(x), Some(y), Some(z)) => Some((x, y, z)),
+                _ => None,
+            });
+        if let Some(coordinates) = coordinates {
+            dims.coordinates.insert(row.id, coordinates);
+        }
         dims.systems
             .insert(row.id, (row.constellation, row.region, row.name.into_en()?));
         Ok(())
@@ -181,7 +213,12 @@ pub fn parse_archive(path: &Path, build_hint: Option<u64>) -> Result<Dims> {
     })?;
     read_lines(&mut archive, "types.jsonl", |line| {
         let row: TypeRow = serde_json::from_slice(line)?;
-        if row.published.unwrap_or(true) {
+        let published = row.published.unwrap_or(true);
+        dims.published.insert(row.id, published);
+        if published {
+            if let Some(meta_group) = row.meta_group {
+                dims.meta_groups.insert(row.id, meta_group);
+            }
             dims.types.insert(row.id, (row.group, row.name.into_en()?));
         }
         Ok(())
@@ -216,7 +253,11 @@ mod tests {
             ("_sde.jsonl", r#"{"buildNumber":123456}"#),
             (
                 "mapSolarSystems.jsonl",
-                r#"{"_key":30000142,"constellationID":20,"regionID":10,"name":{"en":"Jita","de":"Jita-de"},"securityClass":"0.9"}"#,
+                concat!(
+                    r#"{"_key":30000142,"constellationID":20,"regionID":10,"name":{"en":"Jita","de":"Jita-de"},"securityClass":"B","securityStatus":0.945913,"position":{"x":1.0,"y":2.0,"z":3.0}}"#,
+                    "\n",
+                    r#"{"_key":30000143,"constellationID":20,"regionID":10,"name":"Perimeter","security":0.44,"x":4.0,"y":5.0,"z":6.0}"#,
+                ),
             ),
             (
                 "mapConstellations.jsonl",
@@ -228,7 +269,7 @@ mod tests {
             ),
             (
                 "types.jsonl",
-                "{\"_key\":587,\"groupID\":6,\"name\":{\"en\":\"Rifter\"},\"published\":true}\n{\"_key\":1,\"groupID\":2,\"name\":\"Hidden\",\"published\":false}\n",
+                "{\"_key\":587,\"groupID\":6,\"name\":{\"en\":\"Rifter\"},\"published\":true,\"metaGroupID\":2}\n{\"_key\":1,\"groupID\":2,\"name\":\"Hidden\",\"published\":false,\"metaGroupID\":4}\n",
             ),
             (
                 "groups.jsonl",
@@ -243,6 +284,7 @@ mod tests {
         zip.finish().unwrap();
         let dims = parse_archive(&path, None).unwrap();
         assert_eq!(dims.build, 123456);
+        assert!(dims.generated_at > 0);
         assert_eq!(dims.systems[&30000142], (20, 10, "Jita".into()));
         assert_eq!(dims.constellations[&20], (10, "Kimotoro".into()));
         assert_eq!(dims.regions[&10], "The Forge");
@@ -250,6 +292,12 @@ mod tests {
         assert_eq!(dims.types[&587], (6, "Rifter".into()));
         assert_eq!(dims.groups[&6], (6, "Frigate".into()));
         assert_eq!(dims.categories[&6], "Ship");
+        assert_eq!(dims.security(30000142), Some(0.945913));
+        assert_eq!(dims.security(30000143), Some(0.44));
+        assert_eq!(dims.coordinates(30000142), Some((1.0, 2.0, 3.0)));
+        assert_eq!(dims.coordinates(30000143), Some((4.0, 5.0, 6.0)));
+        assert_eq!(dims.meta_group(587), Some(2));
+        assert_eq!(dims.meta_group(1), None);
     }
 
     #[test]

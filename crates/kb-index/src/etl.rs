@@ -83,6 +83,14 @@ pub struct Etl {
 }
 
 impl Etl {
+    pub fn store(&self) -> Arc<dyn StoreView> {
+        Arc::clone(&self.store)
+    }
+
+    pub fn dims(&self) -> Arc<Dims> {
+        Arc::clone(&self.dims)
+    }
+
     pub fn open(config: Config, store: Arc<dyn StoreView>, dims: Arc<Dims>) -> Result<Arc<Self>> {
         config.validate()?;
         let root = config.index_root();
@@ -212,7 +220,10 @@ impl Etl {
         while next_pack <= max_pack && processed < pack_limit {
             let mut after_id = None;
             loop {
-                let chunk = self.store.pack_chunk(next_pack, after_id, PACK_CHUNK_BYTES).await?;
+                let chunk = self
+                    .store
+                    .pack_chunk(next_pack, after_id, PACK_CHUNK_BYTES)
+                    .await?;
                 let next_id = chunk.next_id;
                 self.add_bulk_records(chunk.records, &mut formats).await?;
                 if next_id.is_none() || next_id == Some(u32::MAX) {
@@ -408,7 +419,10 @@ impl Etl {
                 EventKind::PackRef => {
                     let mut after_id = None;
                     loop {
-                        let chunk = self.store.pack_chunk(event.id, after_id, PACK_CHUNK_BYTES).await?;
+                        let chunk = self
+                            .store
+                            .pack_chunk(event.id, after_id, PACK_CHUNK_BYTES)
+                            .await?;
                         let next_id = chunk.next_id;
                         for record in chunk.records {
                             self.add_follow_record(record, pending).await?;

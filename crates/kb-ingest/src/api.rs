@@ -21,9 +21,14 @@ pub fn public_router(ingest: Arc<Ingest>) -> Router {
     Router::new()
         .route("/v1/submissions", post(submit))
         .route("/v1/submissions/{id}", get(submission_status))
+        .merge(crate::zkill::router(ingest.clone()))
         .fallback(|| async { ApiError::not_found("route not found") })
         .method_not_allowed_fallback(|| async {
-            ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "method not allowed")
+            ApiError::new(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+                "method not allowed",
+            )
         })
         .with_state(ingest)
 }
@@ -37,7 +42,11 @@ pub fn internal_router(ingest: Arc<Ingest>, auth: InternalAuth) -> Router {
         .route("/internal/v1/queue", get(queue_stats))
         .fallback(|| async { ApiError::not_found("route not found") })
         .method_not_allowed_fallback(|| async {
-            ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "method not allowed")
+            ApiError::new(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+                "method not allowed",
+            )
         })
         .layer(middleware::from_fn_with_state(auth, require_internal))
         .with_state(ingest)
@@ -81,7 +90,8 @@ async fn submit(
         .key_checked(&key_hash, ingest.now_ms())
         .await
         .map_err(key_error)?;
-    let request: SubmissionRequest = json_body(request, ingest.config.limits.submit_max_body_bytes).await?;
+    let request: SubmissionRequest =
+        json_body(request, ingest.config.limits.submit_max_body_bytes).await?;
     if request.killmails.len() > ingest.config.limits.submit_max_items {
         return Err(ApiError::bad_request(format!(
             "at most {} killmails are allowed",
@@ -97,17 +107,30 @@ async fn submit(
     };
     for (index, item) in request.killmails.into_iter().enumerate() {
         let Some(id) = parse_submission_id(&item.id) else {
-            response.rejected.push(Rejection { index, reason: "bad_id" });
+            response.rejected.push(Rejection {
+                index,
+                reason: "bad_id",
+            });
             continue;
         };
-        let Some(hash) = item.hash.as_str().and_then(|hash| Hash20::from_hex(hash).ok()) else {
-            response.rejected.push(Rejection { index, reason: "bad_hash" });
+        let Some(hash) = item
+            .hash
+            .as_str()
+            .and_then(|hash| Hash20::from_hex(hash).ok())
+        else {
+            response.rejected.push(Rejection {
+                index,
+                reason: "bad_hash",
+            });
             continue;
         };
         match ingest.db.consume_quota(&key_hash, ingest.now_ms()).await {
             Ok(true) => {}
             Ok(false) => {
-                response.rejected.push(Rejection { index, reason: "quota" });
+                response.rejected.push(Rejection {
+                    index,
+                    reason: "quota",
+                });
                 continue;
             }
             Err(error) => return Err(key_error(error)),
@@ -123,7 +146,8 @@ async fn submit(
         {
             Ok(EnqueueOutcome::Queued) => {
                 response.accepted += 1;
-                metrics::counter!("kb_ingest_submissions_total", "result" => "accepted").increment(1);
+                metrics::counter!("kb_ingest_submissions_total", "result" => "accepted")
+                    .increment(1);
             }
             Ok(EnqueueOutcome::Pending) => response.duplicate_pending += 1,
             Err(EnqueueError::Full) => {
@@ -180,22 +204,24 @@ fn unauthorized() -> ApiError {
 fn key_error(error: KeyError) -> ApiError {
     match error {
         KeyError::NotFound => unauthorized(),
-        KeyError::Suspended => ApiError::new(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "API key is suspended",
-        ),
+        KeyError::Suspended => {
+            ApiError::new(StatusCode::FORBIDDEN, "forbidden", "API key is suspended")
+        }
     }
 }
 
-async fn json_body<T: serde::de::DeserializeOwned>(request: Request, limit: usize) -> Result<T, ApiError> {
+async fn json_body<T: serde::de::DeserializeOwned>(
+    request: Request,
+    limit: usize,
+) -> Result<T, ApiError> {
     let body = to_bytes(request.into_body(), limit.saturating_add(1))
         .await
         .map_err(|_| payload_too_large(limit))?;
     if body.len() > limit {
         return Err(payload_too_large(limit));
     }
-    serde_json::from_slice(&body).map_err(|error| ApiError::bad_request(format!("invalid JSON: {error}")))
+    serde_json::from_slice(&body)
+        .map_err(|error| ApiError::bad_request(format!("invalid JSON: {error}")))
 }
 
 fn payload_too_large(limit: usize) -> ApiError {
@@ -220,7 +246,12 @@ async fn submission_status(
 ) -> Result<Response, ApiError> {
     let id = parse_path_id(&id)?;
     let response = if ingest.store.has(id).await.map_err(store_error)? {
-        StatusResponse { id, state: "stored", attempts: 0, reason: None }
+        StatusResponse {
+            id,
+            state: "stored",
+            attempts: 0,
+            reason: None,
+        }
     } else if let Some(queue) = ingest.db.queue_status(id).await.map_err(database_error)? {
         StatusResponse {
             id,
@@ -236,11 +267,18 @@ async fn submission_status(
             reason: Some(failed.reason.as_str()),
         }
     } else {
-        StatusResponse { id, state: "unknown", attempts: 0, reason: None }
+        StatusResponse {
+            id,
+            state: "unknown",
+            attempts: 0,
+            reason: None,
+        }
     };
     let mut http = Json(response).into_response();
-    http.headers_mut()
-        .insert(header::CACHE_CONTROL, CacheControl::public(5).header_value());
+    http.headers_mut().insert(
+        header::CACHE_CONTROL,
+        CacheControl::public(5).header_value(),
+    );
     Ok(http)
 }
 
@@ -278,7 +316,8 @@ async fn enqueue(
     State(ingest): State<Arc<Ingest>>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let request: EnqueueRequest = json_body(request, ingest.config.limits.submit_max_body_bytes).await?;
+    let request: EnqueueRequest =
+        json_body(request, ingest.config.limits.submit_max_body_bytes).await?;
     if request.items.len() > ingest.config.limits.submit_max_items {
         return Err(ApiError::bad_request("too many enqueue items"));
     }
@@ -292,14 +331,27 @@ async fn enqueue(
             .filter(|name| !name.is_empty())
             .ok_or_else(|| ApiError::bad_request("peer name is required for peer source"))?;
         ingest.db.ensure_peer(name).await.map_err(database_error)?;
-        if ingest.db.peer_suspended(name, ingest.now_ms()).await.map_err(database_error)? {
-            return Err(ApiError::new(StatusCode::FORBIDDEN, "forbidden", "peer is suspended"));
+        if ingest
+            .db
+            .peer_suspended(name, ingest.now_ms())
+            .await
+            .map_err(database_error)?
+        {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "peer is suspended",
+            ));
         }
         Some(name)
     } else {
         None
     };
-    let mut response = EnqueueResponse { queued: 0, known: 0, pending: 0 };
+    let mut response = EnqueueResponse {
+        queued: 0,
+        known: 0,
+        pending: 0,
+    };
     for item in request.items {
         if ingest.store.has(item.id.0).await.map_err(store_error)? {
             response.known += 1;
@@ -335,16 +387,23 @@ struct CreateKeyRequest {
     burst: u32,
 }
 
-const fn default_rate() -> u32 { 600 }
-const fn default_burst() -> u32 { 100 }
+const fn default_rate() -> u32 {
+    600
+}
+const fn default_burst() -> u32 {
+    100
+}
 
 async fn create_key(
     State(ingest): State<Arc<Ingest>>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let request: CreateKeyRequest = json_body(request, ingest.config.limits.submit_max_body_bytes).await?;
+    let request: CreateKeyRequest =
+        json_body(request, ingest.config.limits.submit_max_body_bytes).await?;
     if request.name.trim().is_empty() || request.rate_per_hour == 0 || request.burst == 0 {
-        return Err(ApiError::bad_request("key name, rate_per_hour and burst must be nonzero"));
+        return Err(ApiError::bad_request(
+            "key name, rate_per_hour and burst must be nonzero",
+        ));
     }
     let mut raw = [0_u8; 32];
     rand::rng().fill(&mut raw);
@@ -355,7 +414,13 @@ async fn create_key(
     let hash: [u8; 32] = Sha256::digest(key.as_bytes()).into();
     let record = ingest
         .db
-        .create_key(hash, request.name.trim(), request.rate_per_hour, request.burst, ingest.now_ms())
+        .create_key(
+            hash,
+            request.name.trim(),
+            request.rate_per_hour,
+            request.burst,
+            ingest.now_ms(),
+        )
         .await
         .map_err(database_error)?;
     Ok(Json(json!({
@@ -396,7 +461,12 @@ async fn unsuspend_key(
     Path(hash): Path<String>,
 ) -> Result<Response, ApiError> {
     let hash = parse_key_hash(&hash)?;
-    if !ingest.db.unsuspend_key(&hash).await.map_err(database_error)? {
+    if !ingest
+        .db
+        .unsuspend_key(&hash)
+        .await
+        .map_err(database_error)?
+    {
         return Err(ApiError::not_found("API key not found"));
     }
     let record = ingest
@@ -414,8 +484,11 @@ async fn unsuspend_key(
 }
 
 fn parse_key_hash(value: &str) -> Result<[u8; 32], ApiError> {
-    let bytes = hex::decode(value).map_err(|_| ApiError::bad_request("key hash must be 64 hexadecimal characters"))?;
-    bytes.try_into().map_err(|_| ApiError::bad_request("key hash must be 64 hexadecimal characters"))
+    let bytes = hex::decode(value)
+        .map_err(|_| ApiError::bad_request("key hash must be 64 hexadecimal characters"))?;
+    bytes
+        .try_into()
+        .map_err(|_| ApiError::bad_request("key hash must be 64 hexadecimal characters"))
 }
 
 async fn queue_stats(State(ingest): State<Arc<Ingest>>) -> Result<Response, ApiError> {
@@ -437,7 +510,9 @@ fn database_error(error: sqlx::Error) -> ApiError {
 
 fn store_error(error: StoreError) -> ApiError {
     match error {
-        StoreError::Unavailable { retry_after } => ApiError::unavailable("store view is unavailable", retry_after),
+        StoreError::Unavailable { retry_after } => {
+            ApiError::unavailable("store view is unavailable", retry_after)
+        }
         StoreError::PoolStopped | StoreError::Io { .. } | StoreError::Remote { .. } => {
             ApiError::unavailable(error.to_string(), 1)
         }

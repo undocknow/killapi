@@ -4,9 +4,11 @@ use thiserror::Error;
 
 /// The small, schema-stable portion of the SDE used by derived killmail tiers.
 /// Tuple values intentionally serialize as the compact arrays in dims.json.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Dims {
     pub build: u64,
+    #[serde(default)]
+    pub generated_at: u64,
     #[serde(default)]
     pub systems: BTreeMap<u32, (u32, u32, String)>,
     #[serde(default)]
@@ -19,7 +21,17 @@ pub struct Dims {
     pub groups: BTreeMap<u32, (u32, String)>,
     #[serde(default)]
     pub categories: BTreeMap<u32, String>,
+    #[serde(default)]
+    pub security: BTreeMap<u32, f64>,
+    #[serde(default)]
+    pub coordinates: BTreeMap<u32, (f64, f64, f64)>,
+    #[serde(default)]
+    pub meta_groups: BTreeMap<u32, u32>,
+    #[serde(default)]
+    pub published: BTreeMap<u32, bool>,
 }
+
+impl Eq for Dims {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SystemDim<'a> {
@@ -60,6 +72,10 @@ impl Dims {
     pub fn new(build: u64) -> Self {
         Self {
             build,
+            generated_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
             ..Self::default()
         }
     }
@@ -132,6 +148,22 @@ impl Dims {
     pub fn category_name(&self, id: u32) -> Option<&str> {
         self.categories.get(&id).map(String::as_str)
     }
+
+    pub fn security(&self, id: u32) -> Option<f64> {
+        self.security.get(&id).copied()
+    }
+
+    pub fn coordinates(&self, id: u32) -> Option<(f64, f64, f64)> {
+        self.coordinates.get(&id).copied()
+    }
+
+    pub fn is_published(&self, type_id: u32) -> bool {
+        self.published.get(&type_id).copied().unwrap_or(true)
+    }
+
+    pub fn meta_group(&self, type_id: u32) -> Option<u32> {
+        self.meta_groups.get(&type_id).copied()
+    }
 }
 
 #[cfg(test)]
@@ -151,15 +183,40 @@ mod tests {
         dims.types.insert(587, (6, "Rifter".into()));
         dims.groups.insert(6, (6, "Frigate".into()));
         dims.categories.insert(6, "Ship".into());
+        dims.generated_at = 123;
+        dims.security.insert(30000142, 0.945913);
+        dims.coordinates.insert(30000142, (1.0, 2.0, 3.0));
+        dims.meta_groups.insert(587, 2);
         std::fs::write(&path, serde_json::to_vec(&dims).unwrap()).unwrap();
 
         let loaded = Dims::load(path).unwrap();
+        assert_eq!(loaded, dims);
         assert_eq!(loaded.build, 42);
+        assert_eq!(loaded.generated_at, 123);
         assert_eq!(loaded.geography(30000142), (20000020, 10000002));
         assert_eq!(loaded.geography(1), (0, 0));
         assert_eq!(loaded.type_hierarchy(587), (6, 6));
         assert_eq!(loaded.system(30000142).unwrap().name, "Jita");
         assert_eq!(loaded.region_name(10000002), Some("The Forge"));
         assert_eq!(loaded.category_name(6), Some("Ship"));
+        assert_eq!(loaded.security(30000142), Some(0.945913));
+        assert_eq!(loaded.coordinates(30000142), Some((1.0, 2.0, 3.0)));
+        assert_eq!(loaded.meta_group(587), Some(2));
+    }
+
+    #[test]
+    fn old_dimensions_without_metadata_still_load() {
+        let dims: Dims = serde_json::from_value(serde_json::json!({
+            "build": 42,
+            "systems": {"30000142": [20000020, 10000002, "Jita"]}
+        }))
+        .unwrap();
+        assert_eq!(dims.generated_at, 0);
+        assert!(dims.security.is_empty());
+        assert!(dims.coordinates.is_empty());
+        assert!(dims.meta_groups.is_empty());
+        assert_eq!(dims.security(30000142), None);
+        assert_eq!(dims.coordinates(30000142), None);
+        assert_eq!(dims.meta_group(587), None);
     }
 }

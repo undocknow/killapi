@@ -17,14 +17,14 @@ Create the `killapi` user and group, the state directories, and the HDD bulk dir
 Put all secrets in `/etc/killapi/secrets.env`, mode `0600`, owned by `killapi:killapi`. Do not put them on command lines, in TOML, or in the unit files:
 
 ```sh
-KB_INTERNAL_TOKEN=<random internal bearer token>
-KB_USER_AGENT=killapi/1.0 (operator contact)
-KB_SSO_CLIENT_SECRET=<EVE SSO secret>
-KB_SESSION_KEY=<32 bytes, base64>
-KB_TOKEN_KEY=<32 bytes, base64>
-KB_TOKEN_KEY_PREV=<previous 32-byte base64 key, when rotating>
-KB_CH_ETL_PASSWORD=<ClickHouse ETL password>
-KB_CH_API_PASSWORD=<ClickHouse GraphQL password>
+KB_INTERNAL_TOKEN='<random internal bearer token>'
+KB_USER_AGENT='killapi/1.0 (operator contact)'
+KB_SSO_CLIENT_SECRET='<EVE SSO secret>'
+KB_SESSION_KEY='<32 bytes, base64>'
+KB_TOKEN_KEY='<32 bytes, base64>'
+KB_TOKEN_KEY_PREV='<previous 32-byte base64 key, when rotating>'
+KB_CH_ETL_PASSWORD='<ClickHouse ETL password>'
+KB_CH_API_PASSWORD='<ClickHouse GraphQL password>'
 ```
 
 `KB_USER_AGENT` is used by the one-shot `kb-admin` jobs. The other jobs use their own `user_agent` TOML setting. `KB_TOKEN_KEY_PREV` is optional. After installation:
@@ -57,6 +57,18 @@ The firewall should permit public TCP 80/443 only from the ranges in `deploy/ngi
 `real_ip_header CF-Connecting-IP` and `real_ip_recursive on` are applied only to the generated Cloudflare ranges. The rate zones are per real client IP: submissions 60 requests/minute, auth 20/minute, GraphQL 30/minute, search 600/minute, KV and feed 3,000/minute, and dump 60/minute. The SSE connection limit is 20 per client IP. Submission bodies are limited to 256 KiB; all other bodies to 64 KiB. Check both `nginx -t` and a real request after changing the range file.
 
 For `/v1/stream`, nginx uses HTTP/1.1, an empty `Connection` header, `proxy_buffering off`, no gzip, no request buffering, and a 3,700-second read timeout. The service's 15-second heartbeat and 3,300-second maximum connection lifetime are shorter than Cloudflare's proxy timeouts. Do not add a response cache or gzip rule that overrides this location.
+
+## Provider-compatible routes
+
+The compatibility layer adds `/api`, `/poll/*`, `/listen.php`, `/socket.io/*`, `/ephemeral/*`, `/history/*`, `/post/*`, and `/cache/bypass/healthcheck/` to the public nginx surface. `/api/feed/*`, archive and polling routes go to `kb-stream`; `/api/killmail/add/*`, `/api/killmail/post`, and `/post/*` go to `kb-ingest`; other `/api/*` routes go to `kb-index`. `/cache/*` also goes to `kb-index`.
+
+Use these Cloudflare behaviors in addition to the native rules:
+
+- Cache compatible GET query/read routes (`/api/killID/*`, `/api/kills/*`, `/api/losses/*`, `/api/killmails/*`, `/api/history/*`, `/ephemeral/*`, `/history/*`, `/api/prices/*`, `/api/filter-source`, `/api/top10`, `/api/entity/*`, `/api/kill/*`, and `/api/search`) with **respect origin**. Their response cache headers determine freshness. Do not cache POST bodies or submission responses.
+- Bypass `/api/feed/stream`, `/socket.io/*`, `/poll/*`, `/listen.php`, `/post/*`, and `/api/killmail/add/*`. Long-poll responses must not be shared between clients. `/api/feed/stream` uses the same buffering and heartbeat requirements as `/v1/stream`; Socket.IO and killmail.stream polls use shorter 20–75 second proxy read timeouts.
+- Keep the origin lockdown and per-IP limits on these routes. The compatibility APIs use the existing search, key-value, submission, and stream zones. `/api/feed/stream` and `/socket.io/*` count toward the stream connection limit.
+
+Provider response formats and unsupported auxiliary endpoints are documented in `docs/COMPATIBILITY.md`.
 
 ## Health checks and alerts
 

@@ -41,6 +41,8 @@ def eval_expr(expr, value, variables):
     if expr == ".accepted == 1": return value.get("accepted") == 1
     if expr == ".next // empty": return value.get("next") if value.get("next") is not None else EMPTY
     if expr == ".seq": return value.get("seq")
+    if expr == ".sid": return value.get("sid")
+    if expr == ".sequence": return value.get("sequence")
     if expr == ".shards[0].url": return value["shards"][0]["url"]
     if expr == ".kill_requests[$id] // 0": return value.get("kill_requests", {}).get(str(variables["id"]), 0)
     if expr == ".items | map(.killmail_id) == [2003,2002]": return [x.get("killmail_id") for x in value.get("items", [])] == [2003, 2002]
@@ -54,6 +56,31 @@ def eval_expr(expr, value, variables):
     if expr == ".errors == null and .data.olapStatus.kills >= 6 and .data.olapStatus.lagEvents == 1":
         return value.get("errors") is None and value.get("data", {}).get("olapStatus", {}).get("kills", 0) >= 6 and value.get("data", {}).get("olapStatus", {}).get("lagEvents") == 1
     if expr == ".character_id == 42 and (.authorizations | length >= 1)": return value.get("character_id") == 42 and len(value.get("authorizations", [])) >= 1
+    if expr == "length == 1 and .[0].killmail_id == $id and .[0].zkb.hash == $hash":
+        return len(value) == 1 and value[0].get("killmail_id") == variables["id"] and value[0].get("zkb", {}).get("hash") == variables["hash"]
+    if expr == ".killmail_id == $id and .killmail_hash == $hash":
+        return value.get("killmail_id") == variables["id"] and value.get("killmail_hash") == variables["hash"]
+    if expr == ".killID == $id and has(\"victim\") and has(\"attackers\") and has(\"items\")":
+        return value.get("killID") == variables["id"] and all(key in value for key in ("victim", "attackers", "items"))
+    if expr == "has(\"buildNumber\") and has(\"systems\") and has(\"groups\")":
+        return all(key in value for key in ("buildNumber", "systems", "groups"))
+    if expr == ".latest > 0 and .data == []":
+        return value.get("latest", 0) > 0 and value.get("data") == []
+    if expr == ". == []":
+        return value == []
+    if expr == ".package == null":
+        return value.get("package") is None
+    if expr == "length > 0 and .[0].killmail_id > 0 and .[0].zkb.hash != null":
+        return len(value) > 0 and value[0].get("killmail_id", 0) > 0 and value[0].get("zkb", {}).get("hash") is not None
+    if expr == ".package.killID > 0 and .package.zkb.hash != null":
+        package = value.get("package") or {}
+        return package.get("killID", 0) > 0 and package.get("zkb", {}).get("hash") is not None
+    if expr == ".data | length == 4":
+        return len(value.get("data", [])) == 4
+    if expr == ".total == 4 and .pageSize == 50 and (.kills | length == 4)":
+        return value.get("total") == 4 and value.get("pageSize") == 50 and len(value.get("kills", [])) == 4
+    if expr == ".killmail_id > 0 and .sequence_id > 0 and .zkb.hash != null":
+        return value.get("killmail_id", 0) > 0 and value.get("sequence_id", 0) > 0 and value.get("zkb", {}).get("hash") is not None
     if expr.startswith(".docs >= "): return value.get("docs", 0) >= int(expr.split(" >= ", 1)[1])
     if expr == ".character_id": return value.get("character_id")
     if expr.startswith("{killmails:"):
@@ -806,6 +833,38 @@ curl -fsS "$A_URL/v1/killmails/$SUBMIT_ID/$(cat "$ROOT/control/$SUBMIT_ID.hash")
     -o "$ROOT/submit-hash.body"
 cmp -s "$ROOT/submit-hash.body" "$ROOT/expected/$SUBMIT_ID.json" || die "hash-addressed body differs"
 
+# Provider-compatible read APIs use the same raw record and public nginx edge.
+curl -fsS "$A_URL/api/killID/$SUBMIT_ID/" -o "$ROOT/compat-zkill.json"
+jq -e --argjson id "$SUBMIT_ID" --arg hash "$(cat "$ROOT/control/$SUBMIT_ID.hash")" \
+    'length == 1 and .[0].killmail_id == $id and .[0].zkb.hash == $hash' "$ROOT/compat-zkill.json" >/dev/null || \
+    die "zKillboard compatibility response differs"
+curl -fsS "$A_URL/api/killmails/$SUBMIT_ID/esi" -o "$ROOT/compat-eve-esi.json"
+jq -e --argjson id "$SUBMIT_ID" --arg hash "$(cat "$ROOT/control/$SUBMIT_ID.hash")" \
+    '.killmail_id == $id and .killmail_hash == $hash' "$ROOT/compat-eve-esi.json" >/dev/null || \
+    die "EVE-KILL ESI compatibility response differs"
+curl -fsS "$A_URL/api/kill/$SUBMIT_ID" -o "$ROOT/compat-socket-kill.json"
+jq -e --argjson id "$SUBMIT_ID" '.killID == $id and has("victim") and has("attackers") and has("items")' \
+    "$ROOT/compat-socket-kill.json" >/dev/null || die "SocketKill detail response differs"
+curl -fsS "$A_URL/api/filter-source" -o "$ROOT/compat-filter-source.json"
+jq -e 'has("buildNumber") and has("systems") and has("groups")' "$ROOT/compat-filter-source.json" >/dev/null || \
+    die "SocketKill filter source differs"
+curl -fsS "$A_URL/api/feed/poll?after=0&limit=1" -o "$ROOT/compat-feed-head.json"
+jq -e '.latest > 0 and .data == []' "$ROOT/compat-feed-head.json" >/dev/null || \
+    die "EVE-KILL feed kickstart differs"
+curl -fsS "$A_URL/poll/e2e-compat?ttw=0" -o "$ROOT/compat-poll-empty.json"
+jq -e '. == []' "$ROOT/compat-poll-empty.json" >/dev/null || die "killmail.stream empty poll differs"
+curl -fsS "$A_URL/listen.php?queueID=e2e-listen&ttw=0" -o "$ROOT/compat-listen-empty.json"
+jq -e '.package == null' "$ROOT/compat-listen-empty.json" >/dev/null || die "RedisQ empty package differs"
+
+# Establish a Socket.IO polling session before the next live store events.
+curl -fsS "$A_URL/socket.io/?EIO=4&transport=polling" -o "$ROOT/socket-open.txt"
+SOCKET_SID=$(sed 's/^0//' "$ROOT/socket-open.txt" | jq -r '.sid')
+[[ -n "$SOCKET_SID" ]] || die "Socket.IO handshake has no sid"
+curl -fsS -X POST "$A_URL/socket.io/?EIO=4&transport=polling&sid=$SOCKET_SID" \
+    -H 'content-type: text/plain; charset=utf-8' --data '40' -o "$ROOT/socket-connect.txt"
+curl -fsS "$A_URL/socket.io/?EIO=4&transport=polling&sid=$SOCKET_SID" -o "$ROOT/socket-connected.txt"
+grep -q '^40' "$ROOT/socket-connected.txt" || die "Socket.IO namespace did not connect"
+
 # 2. R2Z2 kills arrive without submissions.
 for id in "${R2Z2_IDS[@]:1}"; do
     curl -fsS -X POST "$R2Z2_URL/__control/kills" \
@@ -814,6 +873,33 @@ done
 for id in "${R2Z2_IDS[@]}"; do
     wait_for "r2z2-$id" 10 a_has "$id"
 done
+
+curl -fsS "$A_URL/poll/e2e-compat?ttw=0" -o "$ROOT/compat-poll-live.json"
+jq -e 'length > 0 and .[0].killmail_id > 0 and .[0].zkb.hash != null' "$ROOT/compat-poll-live.json" >/dev/null || \
+    die "killmail.stream live poll differs"
+curl -fsS "$A_URL/listen.php?queueID=e2e-listen&ttw=0" -o "$ROOT/compat-listen-live.json"
+jq -e '.package.killID > 0 and .package.zkb.hash != null' "$ROOT/compat-listen-live.json" >/dev/null || \
+    die "RedisQ live package differs"
+curl -fsS "$A_URL/socket.io/?EIO=4&transport=polling&sid=$SOCKET_SID" -o "$ROOT/socket-events.txt"
+grep -q 'raw-kill' "$ROOT/socket-events.txt" || die "Socket.IO raw-kill event missing"
+wait_for index-first-four 10 a_index_docs 4
+curl -fsS "$A_URL/api/killmails?limit=10&before=999999" -o "$ROOT/compat-eve-list.json"
+jq -e '.data | length == 4' "$ROOT/compat-eve-list.json" >/dev/null || \
+    die "EVE-KILL list compatibility differs"
+curl -fsS -X POST "$A_URL/api/killmails/search" \
+    -H 'content-type: application/json' \
+    --data '{"from":"2026-12-09","to":"2026-12-11","limit":10}' \
+    -o "$ROOT/compat-eve-search.json"
+jq -e '.data | length == 4' "$ROOT/compat-eve-search.json" >/dev/null || \
+    die "EVE-KILL bulk search differs"
+curl -fsS "$A_URL/api/search?system=30000142&window=1w" -o "$ROOT/compat-socket-search.json"
+jq -e '.total == 4 and .pageSize == 50 and (.kills | length == 4)' \
+    "$ROOT/compat-socket-search.json" >/dev/null || die "SocketKill search differs"
+curl -fsS "$A_URL/ephemeral/sequence.json" -o "$ROOT/compat-r2z2-sequence.json"
+R2Z2_SEQUENCE=$(jq -r '.sequence' "$ROOT/compat-r2z2-sequence.json")
+curl -fsS "$A_URL/ephemeral/$R2Z2_SEQUENCE.json" -o "$ROOT/compat-r2z2-record.json"
+jq -e '.killmail_id > 0 and .sequence_id > 0 and .zkb.hash != null' \
+    "$ROOT/compat-r2z2-record.json" >/dev/null || die "R2Z2 ephemeral record differs"
 
 # 3. Character search is newest-first and pages without duplicates.
 wait_for index-first-four 10 a_index_docs 4

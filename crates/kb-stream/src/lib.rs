@@ -1,5 +1,10 @@
 pub mod config;
 
+mod archives;
+mod compat;
+mod killmail_stream;
+mod socketkill;
+
 pub use config::Config;
 
 use axum::{
@@ -12,10 +17,13 @@ use axum::{
 };
 use bytes::{Bytes, BytesMut};
 use kb_core::{
+    compat::CompatBuilder,
     dims::Dims,
     extract::{Extracted, ExtractorRegistry},
     http::{ApiError, CacheControl, metrics_recorder, serve_all, serve_metrics, shutdown_signal},
-    store::{Event, EventKind, FormatInfo, LocalStore, ReaderOpts, RemoteStore, StoreError, StoreView},
+    store::{
+        Event, EventKind, FormatInfo, LocalStore, ReaderOpts, RemoteStore, StoreError, StoreView,
+    },
     summary::KillmailSummary,
 };
 use serde::{Deserialize, Serialize};
@@ -25,7 +33,10 @@ use std::{
     convert::Infallible,
     net::IpAddr,
     path::PathBuf,
-    sync::{Arc, Mutex, atomic::{AtomicU64, AtomicUsize, Ordering}},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -149,13 +160,37 @@ fn contains_role(values: &[u64], victim: &[u64], attacker: &[u64], role: Role) -
 
 impl Filter {
     fn matches(&self, view: &FilterView) -> bool {
-        contains_role(&self.character, &view.victim_character, &view.attacker_character, self.role)
-            && contains_role(&self.corporation, &view.victim_corporation, &view.attacker_corporation, self.role)
-            && contains_role(&self.alliance, &view.victim_alliance, &view.attacker_alliance, self.role)
-            && contains_role(&self.faction, &view.victim_faction, &view.attacker_faction, self.role)
-            && contains_role(&self.ship_type, &view.victim_ship_type, &view.attacker_ship_type, self.role)
-            && (self.system.is_empty() || self.system.binary_search(&view.system).is_ok())
-            && (self.constellation.is_empty() || self.constellation.binary_search(&view.constellation).is_ok())
+        contains_role(
+            &self.character,
+            &view.victim_character,
+            &view.attacker_character,
+            self.role,
+        ) && contains_role(
+            &self.corporation,
+            &view.victim_corporation,
+            &view.attacker_corporation,
+            self.role,
+        ) && contains_role(
+            &self.alliance,
+            &view.victim_alliance,
+            &view.attacker_alliance,
+            self.role,
+        ) && contains_role(
+            &self.faction,
+            &view.victim_faction,
+            &view.attacker_faction,
+            self.role,
+        ) && contains_role(
+            &self.ship_type,
+            &view.victim_ship_type,
+            &view.attacker_ship_type,
+            self.role,
+        ) && (self.system.is_empty() || self.system.binary_search(&view.system).is_ok())
+            && (self.constellation.is_empty()
+                || self
+                    .constellation
+                    .binary_search(&view.constellation)
+                    .is_ok())
             && (self.region.is_empty() || self.region.binary_search(&view.region).is_ok())
     }
 }
@@ -197,18 +232,22 @@ struct EventBuilder {
 
 impl EventBuilder {
     fn new(store: Arc<dyn StoreView>, dims: Dims) -> Self {
-        Self { store, dims, extractors: ExtractorRegistry::new() }
+        Self {
+            store,
+            dims,
+            extractors: ExtractorRegistry::new(),
+        }
     }
 
     async fn build(&self, event: Event) -> Result<Arc<StreamEvent>, StoreError> {
         if event.kind != EventKind::Record {
-            return Err(StoreError::invalid("only RECORD events can be public stream events"));
+            return Err(StoreError::invalid(
+                "only RECORD events can be public stream events",
+            ));
         }
-        let format = self
-            .store
-            .format(event.fmt)
-            .await?
-            .ok_or_else(|| StoreError::integrity(format!("record format {} is absent", event.fmt)))?;
+        let format = self.store.format(event.fmt).await?.ok_or_else(|| {
+            StoreError::integrity(format!("record format {} is absent", event.fmt))
+        })?;
         let mut record = None;
         for attempt in 0..4 {
             record = self.store.get(event.id).await?;
@@ -232,9 +271,15 @@ impl EventBuilder {
                 .ok()
                 .and_then(|body| RawValue::from_string(body.to_owned()).ok())
         });
-        let extracted = body.and_then(|body| self.extractors.extract(&format, body, &self.dims).ok());
-        let summary = extracted.as_ref().map(|extracted| KillmailSummary::from_extracted(extracted, event.hash, event.fmt));
-        let filter = extracted.as_ref().map(FilterView::from_extracted).unwrap_or_default();
+        let extracted =
+            body.and_then(|body| self.extractors.extract(&format, body, &self.dims).ok());
+        let summary = extracted
+            .as_ref()
+            .map(|extracted| KillmailSummary::from_extracted(extracted, event.hash, event.fmt));
+        let filter = extracted
+            .as_ref()
+            .map(FilterView::from_extracted)
+            .unwrap_or_default();
         let format_key = format.fmt_key();
         let json = |summary: Option<&KillmailSummary>, body: Option<&RawValue>| {
             serde_json::to_vec(&EventJson {
@@ -259,7 +304,12 @@ impl EventBuilder {
             body: sse_frame(event.seq, &body_json),
             summary_body: sse_frame(event.seq, &summary_body_json),
         };
-        Ok(Arc::new(StreamEvent { seq: event.seq, json: plain_json, filter, frames }))
+        Ok(Arc::new(StreamEvent {
+            seq: event.seq,
+            json: plain_json,
+            filter,
+            frames,
+        }))
     }
 }
 
@@ -284,7 +334,9 @@ fn sse_frame(seq: u64, json: &[u8]) -> Bytes {
 }
 
 fn lagged_frame(last_event_id: u64) -> Bytes {
-    Bytes::from(format!("id: {last_event_id}\nevent: lagged\ndata: {{}}\n\n"))
+    Bytes::from(format!(
+        "id: {last_event_id}\nevent: lagged\ndata: {{}}\n\n"
+    ))
 }
 
 #[derive(Clone, Debug)]
@@ -339,17 +391,27 @@ impl<'de> Deserialize<'de> for StreamQuery {
 }
 
 fn parse_values(value: Option<&str>, name: &str) -> Result<Vec<u64>, ApiError> {
-    let Some(value) = value else { return Ok(Vec::new()) };
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
     let values: Vec<&str> = value.split(',').collect();
     if values.len() > 100 {
-        return Err(ApiError::bad_request(format!("{name} accepts at most 100 values")));
+        return Err(ApiError::bad_request(format!(
+            "{name} accepts at most 100 values"
+        )));
     }
     let mut parsed = Vec::with_capacity(values.len());
     for value in values {
         if value.is_empty() {
-            return Err(ApiError::bad_request(format!("{name} contains an empty id")));
+            return Err(ApiError::bad_request(format!(
+                "{name} contains an empty id"
+            )));
         }
-        parsed.push(value.parse::<u64>().map_err(|_| ApiError::bad_request(format!("invalid {name} id")))?);
+        parsed.push(
+            value
+                .parse::<u64>()
+                .map_err(|_| ApiError::bad_request(format!("invalid {name} id")))?,
+        );
     }
     parsed.sort_unstable();
     parsed.dedup();
@@ -361,7 +423,11 @@ fn parse_filter(query: &StreamQuery) -> Result<Filter, ApiError> {
         "any" => Role::Any,
         "victim" => Role::Victim,
         "attacker" => Role::Attacker,
-        _ => return Err(ApiError::bad_request("role must be any, victim, or attacker")),
+        _ => {
+            return Err(ApiError::bad_request(
+                "role must be any, victim, or attacker",
+            ));
+        }
     };
     Ok(Filter {
         character: parse_values(query.character.as_deref(), "character")?,
@@ -377,16 +443,24 @@ fn parse_filter(query: &StreamQuery) -> Result<Filter, ApiError> {
 }
 
 fn parse_include(query: &StreamQuery) -> Result<Include, ApiError> {
-    let Some(value) = query.include.as_deref() else { return Ok(Include::default()) };
+    let Some(value) = query.include.as_deref() else {
+        return Ok(Include::default());
+    };
     if value.is_empty() {
-        return Err(ApiError::bad_request("include must contain summary or body"));
+        return Err(ApiError::bad_request(
+            "include must contain summary or body",
+        ));
     }
     let mut include = Include::default();
     for part in value.split([',', '/']) {
         match part {
             "summary" => include.summary = true,
             "body" => include.body = true,
-            _ => return Err(ApiError::bad_request("include must be summary, body, or both")),
+            _ => {
+                return Err(ApiError::bad_request(
+                    "include must be summary, body, or both",
+                ));
+            }
         }
     }
     Ok(include)
@@ -406,9 +480,9 @@ fn parse_since(query: &StreamQuery, headers: &HeaderMap) -> Result<Option<u64>, 
     };
     value
         .map(|value| {
-            value
-                .parse::<u64>()
-                .map_err(|_| ApiError::bad_request("since and Last-Event-ID must be unsigned integers"))
+            value.parse::<u64>().map_err(|_| {
+                ApiError::bad_request("since and Last-Event-ID must be unsigned integers")
+            })
         })
         .transpose()
 }
@@ -484,6 +558,11 @@ struct Inner {
     config: Config,
     store: Arc<dyn StoreView>,
     builder: Arc<EventBuilder>,
+    compat: CompatBuilder,
+    archives: archives::State,
+    event_notify: tokio::sync::Notify,
+    kms: killmail_stream::State,
+    socket: socketkill::State,
     clock: Arc<dyn Clock>,
     broadcast: broadcast::Sender<Arc<StreamEvent>>,
     shards: Vec<ShardHandle>,
@@ -526,9 +605,17 @@ struct ConnectionGuard {
 
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
-        let mut counts = self.registry.counts.lock().expect("connection registry lock");
-        self.registry.counters.active.fetch_sub(1, Ordering::Relaxed);
-        metrics::gauge!("kb_stream_connections").set(self.registry.counters.active.load(Ordering::Relaxed) as f64);
+        let mut counts = self
+            .registry
+            .counts
+            .lock()
+            .expect("connection registry lock");
+        self.registry
+            .counters
+            .active
+            .fetch_sub(1, Ordering::Relaxed);
+        metrics::gauge!("kb_stream_connections")
+            .set(self.registry.counters.active.load(Ordering::Relaxed) as f64);
         counts.total = counts.total.saturating_sub(1);
         if self.body {
             counts.body = counts.body.saturating_sub(1);
@@ -556,24 +643,47 @@ impl Registry {
         }
     }
 
-    fn admit(self: &Arc<Self>, ip: Option<IpAddr>, body: bool) -> Result<ConnectionGuard, ApiError> {
+    fn admit(
+        self: &Arc<Self>,
+        ip: Option<IpAddr>,
+        body: bool,
+    ) -> Result<ConnectionGuard, ApiError> {
         let mut counts = self.counts.lock().expect("connection registry lock");
         if counts.total >= self.max_conns {
-            self.counters.rejected_global.fetch_add(1, Ordering::Relaxed);
+            self.counters
+                .rejected_global
+                .fetch_add(1, Ordering::Relaxed);
             metrics::counter!("kb_stream_rejected_global_total").increment(1);
-            return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "global stream connection limit reached").with_retry_after(1));
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "global stream connection limit reached",
+            )
+            .with_retry_after(1));
         }
         if let Some(ip) = ip {
             if counts.by_ip.get(&ip).copied().unwrap_or(0) >= self.max_conns_per_ip {
-                self.counters.rejected_per_ip.fetch_add(1, Ordering::Relaxed);
+                self.counters
+                    .rejected_per_ip
+                    .fetch_add(1, Ordering::Relaxed);
                 metrics::counter!("kb_stream_rejected_per_ip_total").increment(1);
-                return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "per-IP stream connection limit reached").with_retry_after(1));
+                return Err(ApiError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "rate_limited",
+                    "per-IP stream connection limit reached",
+                )
+                .with_retry_after(1));
             }
         }
         if body && counts.body >= self.max_body_conns {
             self.counters.rejected_body.fetch_add(1, Ordering::Relaxed);
             metrics::counter!("kb_stream_rejected_body_total").increment(1);
-            return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "body stream connection limit reached").with_retry_after(1));
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "body stream connection limit reached",
+            )
+            .with_retry_after(1));
         }
         counts.total += 1;
         if body {
@@ -583,8 +693,14 @@ impl Registry {
             *counts.by_ip.entry(ip).or_default() += 1;
         }
         self.counters.active.fetch_add(1, Ordering::Relaxed);
-        metrics::gauge!("kb_stream_connections").set(self.counters.active.load(Ordering::Relaxed) as f64);
-        Ok(ConnectionGuard { registry: Arc::clone(self), id: self.next_id.fetch_add(1, Ordering::Relaxed), ip, body })
+        metrics::gauge!("kb_stream_connections")
+            .set(self.counters.active.load(Ordering::Relaxed) as f64);
+        Ok(ConnectionGuard {
+            registry: Arc::clone(self),
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            ip,
+            body,
+        })
     }
 }
 
@@ -660,7 +776,10 @@ impl Connection {
         if self.ready {
             return Ok(true);
         }
-        let events = self.store.events_after(self.next_replay, REPLAY_BATCH).await?;
+        let events = self
+            .store
+            .events_after(self.next_replay, REPLAY_BATCH)
+            .await?;
         let mut last = self.next_replay;
         for event in events {
             if event.seq > self.replay_end {
@@ -767,7 +886,10 @@ impl Shard {
                     return true;
                 }
                 if connection.pending.len() >= connection.max_pending {
-                    connection.counters.queue_full.fetch_add(1, Ordering::Relaxed);
+                    connection
+                        .counters
+                        .queue_full
+                        .fetch_add(1, Ordering::Relaxed);
                     metrics::counter!("kb_stream_queue_full_total").increment(1);
                     connection.lagged();
                     return false;
@@ -782,7 +904,9 @@ impl Shard {
     }
 
     async fn tick(&mut self) {
-        self.counters.heartbeat_ticks.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .heartbeat_ticks
+            .fetch_add(1, Ordering::Relaxed);
         metrics::counter!("kb_stream_heartbeat_ticks_total").increment(1);
         let now = Instant::now();
         self.connections.retain(|_, connection| {
@@ -796,7 +920,8 @@ impl Shard {
                     metrics::counter!("kb_stream_heartbeats_total").increment(1);
                     true
                 }
-                Err(mpsc::error::TrySendError::Full(_)) | Err(mpsc::error::TrySendError::Closed(_)) => {
+                Err(mpsc::error::TrySendError::Full(_))
+                | Err(mpsc::error::TrySendError::Closed(_)) => {
                     connection.lagged();
                     false
                 }
@@ -804,7 +929,9 @@ impl Shard {
         });
         let ids: Vec<u64> = self.connections.keys().copied().collect();
         for id in ids {
-            let Some(mut connection) = self.connections.remove(&id) else { continue };
+            let Some(mut connection) = self.connections.remove(&id) else {
+                continue;
+            };
             let alive = match connection.drive_replay().await {
                 Ok(alive) => alive,
                 Err(error) => {
@@ -847,16 +974,25 @@ impl StreamService {
         let shards = (0..config.shards)
             .map(|_| {
                 let (tx, rx) = mpsc::unbounded_channel();
-                ShardHandle { tx, rx: Mutex::new(Some(rx)) }
+                ShardHandle {
+                    tx,
+                    rx: Mutex::new(Some(rx)),
+                }
             })
             .collect();
         let builder = Arc::new(EventBuilder::new(Arc::clone(&store), Dims::default()));
+        let compat = CompatBuilder::new(Arc::new(Dims::default()));
         let counters = Arc::new(StreamCounters::default());
         Self {
             inner: Arc::new(Inner {
                 config: config.clone(),
                 store,
                 builder,
+                compat,
+                archives: archives::State::default(),
+                event_notify: tokio::sync::Notify::new(),
+                kms: killmail_stream::State::default(),
+                socket: socketkill::State::default(),
                 clock,
                 broadcast,
                 shards,
@@ -867,9 +1003,22 @@ impl StreamService {
         }
     }
 
-    pub fn with_dims(store: Arc<dyn StoreView>, config: Config, clock: Arc<dyn Clock>, dims: Dims) -> Self {
+    pub fn with_dims(
+        store: Arc<dyn StoreView>,
+        config: Config,
+        clock: Arc<dyn Clock>,
+        dims: Dims,
+    ) -> Self {
         let mut service = Self::new(store, config, clock);
-        Arc::get_mut(&mut service.inner).expect("new service has one owner").builder = Arc::new(EventBuilder::new(Arc::clone(&service.inner.store), dims));
+        Arc::get_mut(&mut service.inner)
+            .expect("new service has one owner")
+            .builder = Arc::new(EventBuilder::new(
+            Arc::clone(&service.inner.store),
+            dims.clone(),
+        ));
+        Arc::get_mut(&mut service.inner)
+            .expect("new service has one owner")
+            .compat = CompatBuilder::new(Arc::new(dims));
         service
     }
 
@@ -894,15 +1043,25 @@ impl StreamService {
         }
         let tail = tail_events(Arc::clone(&self.inner), receiver);
         tasks.push(tokio::spawn(tail));
-        Running { shutdown_tx: shutdown, tasks }
+        Running {
+            shutdown_tx: shutdown,
+            tasks,
+        }
     }
 
     /// Publish a store event directly; useful for an embedded tail and tests.
     pub async fn publish(&self, event: Event) -> Result<(), StoreError> {
         if event.kind == EventKind::Record {
-            let event = self.inner.builder.build(event).await?;
-            let _ = self.inner.broadcast.send(event);
-            self.inner.counters.sent_events.fetch_add(1, Ordering::Relaxed);
+            let stream_event = self.inner.builder.build(event.clone()).await?;
+            let _ = self.inner.broadcast.send(stream_event.clone());
+            self.inner.event_notify.notify_waiters();
+            socketkill::publish(self, &event)
+                .await
+                .map_err(|error| StoreError::invalid(error.body.message))?;
+            self.inner
+                .counters
+                .sent_events
+                .fetch_add(1, Ordering::Relaxed);
             metrics::counter!("kb_stream_sent_events_total").increment(1);
         }
         Ok(())
@@ -935,8 +1094,12 @@ async fn tail_events(inner: Arc<Inner>, mut shutdown: watch::Receiver<bool>) {
                         for event in events {
                             if event.kind == EventKind::Record {
                                 match inner.builder.build(event.clone()).await {
-                                    Ok(event) => {
-                                        let _ = inner.broadcast.send(event);
+                                    Ok(stream_event) => {
+                                        let _ = inner.broadcast.send(stream_event.clone());
+                                        inner.event_notify.notify_waiters();
+                                        if let Err(error) = socketkill::publish(&StreamService { inner: Arc::clone(&inner) }, &event).await {
+                                            tracing::warn!(seq = event.seq, ?error, "publish Socket.IO event");
+                                        }
                                         inner.counters.sent_events.fetch_add(1, Ordering::Relaxed);
                                         metrics::counter!("kb_stream_sent_events_total").increment(1);
                                     }
@@ -969,19 +1132,30 @@ async fn validate_since(service: &StreamService, since: u64, high: u64) -> Resul
         return Ok(());
     }
     let after = if since == 0 { 0 } else { since - 1 };
-    let events = service.inner.store.events_after(after, 100).await.map_err(store_error)?;
+    let events = service
+        .inner
+        .store
+        .events_after(after, 100)
+        .await
+        .map_err(store_error)?;
     let timestamp = events
         .iter()
         .filter(|event| event.seq >= since && event.kind == EventKind::Record)
         .map(|event| event.ingested_at)
         .find(|timestamp| *timestamp > 0);
     if let Some(timestamp) = timestamp {
-        let max_age = service.inner.config.max_since_age_hours.saturating_mul(3_600);
+        let max_age = service
+            .inner
+            .config
+            .max_since_age_hours
+            .saturating_mul(3_600);
         if u64::from(service.inner.clock.now()).saturating_sub(u64::from(timestamp)) > max_age {
             return Err(ApiError::new(
                 StatusCode::GONE,
                 "gone",
-                format!("resume sequence is older than retention; use /v1/search/killmails?after_id={since}"),
+                format!(
+                    "resume sequence is older than retention; use /v1/search/killmails?after_id={since}"
+                ),
             ));
         }
     }
@@ -1047,7 +1221,8 @@ async fn stream(
         deadline: Instant::now() + Duration::from_secs(service.inner.config.max_lifetime_secs),
         max_pending: service.inner.config.client_queue_frames,
     };
-    let shard = service.inner.next_shard.fetch_add(1, Ordering::Relaxed) % service.inner.shards.len();
+    let shard =
+        service.inner.next_shard.fetch_add(1, Ordering::Relaxed) % service.inner.shards.len();
     let (registered_tx, registered_rx) = oneshot::channel();
     service.inner.shards[shard]
         .tx
@@ -1058,9 +1233,17 @@ async fn stream(
         .map_err(|_| ApiError::unavailable("stream shard is unavailable", 1))?;
     let body = Body::from_stream(connection_stream(rx, close_rx));
     let mut response = Response::new(body);
-    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-transform"));
-    response.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    response
+        .headers_mut()
+        .insert("x-accel-buffering", HeaderValue::from_static("no"));
     Ok(response)
 }
 
@@ -1095,29 +1278,48 @@ fn connection_stream(
 
 async fn feed_head(State(service): State<StreamService>) -> Result<Response, ApiError> {
     let seq = service.inner.store.high_seq().await.map_err(store_error)?;
-    Ok(with_cache(Json(serde_json::json!({"seq": seq, "batch_size": BATCH_SIZE})), CacheControl::public(1)))
+    Ok(with_cache(
+        Json(serde_json::json!({"seq": seq, "batch_size": BATCH_SIZE})),
+        CacheControl::public(1),
+    ))
 }
 
 async fn feed_batches(
     State(service): State<StreamService>,
     Path(start): Path<String>,
 ) -> Result<Response, ApiError> {
-    let start = start.parse::<u64>().map_err(|_| ApiError::bad_request("batch start must be an unsigned integer"))?;
+    let start = start
+        .parse::<u64>()
+        .map_err(|_| ApiError::bad_request("batch start must be an unsigned integer"))?;
     if start % BATCH_SIZE != 0 {
-        return Err(ApiError::bad_request("batch start must be a multiple of 100"));
+        return Err(ApiError::bad_request(
+            "batch start must be a multiple of 100",
+        ));
     }
     let head = service.inner.store.high_seq().await.map_err(store_error)?;
     if start > head {
         return Err(ApiError::not_found("batch is in the future"));
     }
-    let end = start.checked_add(BATCH_SIZE).ok_or_else(|| ApiError::bad_request("batch start is too large"))?;
-    let events = service.inner.store.events_after(start.saturating_sub(1), BATCH_SIZE as usize).await.map_err(store_error)?;
+    let end = start
+        .checked_add(BATCH_SIZE)
+        .ok_or_else(|| ApiError::bad_request("batch start is too large"))?;
+    let events = service
+        .inner
+        .store
+        .events_after(start.saturating_sub(1), BATCH_SIZE as usize)
+        .await
+        .map_err(store_error)?;
     let mut output = BytesMut::new();
     for event in events {
         if event.seq < start || event.seq >= end || event.kind != EventKind::Record {
             continue;
         }
-        let event = service.inner.builder.build(event).await.map_err(store_error)?;
+        let event = service
+            .inner
+            .builder
+            .build(event)
+            .await
+            .map_err(store_error)?;
         output.extend_from_slice(&event.json);
         output.extend_from_slice(b"\n");
     }
@@ -1127,22 +1329,34 @@ async fn feed_batches(
         CacheControl::public(1)
     };
     let mut response = Response::new(Body::from(output.freeze()));
-    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-ndjson"));
-    response.headers_mut().insert(header::CACHE_CONTROL, cache.header_value());
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-ndjson"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, cache.header_value());
     Ok(response)
 }
 
 fn with_cache<T: IntoResponse>(response: T, cache: CacheControl) -> Response {
     let mut response = response.into_response();
-    response.headers_mut().insert(header::CACHE_CONTROL, cache.header_value());
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, cache.header_value());
     response
 }
 
 fn store_error(error: StoreError) -> ApiError {
     match error {
-        StoreError::Unavailable { retry_after } => ApiError::unavailable("store I/O queue is unavailable", retry_after),
+        StoreError::Unavailable { retry_after } => {
+            ApiError::unavailable("store I/O queue is unavailable", retry_after)
+        }
         StoreError::PoolStopped => ApiError::unavailable("store I/O pool stopped", 1),
-        StoreError::Remote { status: 0 | 503, .. } | StoreError::Io { .. } => ApiError::unavailable(error.to_string(), 1),
+        StoreError::Remote {
+            status: 0 | 503, ..
+        }
+        | StoreError::Io { .. } => ApiError::unavailable(error.to_string(), 1),
         _ => ApiError::internal(error.to_string()),
     }
 }
@@ -1155,15 +1369,34 @@ pub fn router(service: StreamService) -> Router {
     let public = Router::new()
         .route("/v1/stream", get(stream).options(cors_preflight))
         .route("/v1/feed/head", get(feed_head).options(cors_preflight))
-        .route("/v1/feed/batches/{start}", get(feed_batches).options(cors_preflight))
+        .route(
+            "/v1/feed/batches/{start}",
+            get(feed_batches).options(cors_preflight),
+        )
         .route_layer(
             CorsLayer::new()
                 .allow_origin(Any)
                 .allow_methods([Method::GET, Method::HEAD])
                 .allow_headers([header::HeaderName::from_static("last-event-id")]),
         );
+    let compatibility = Router::new()
+        .merge(archives::routes())
+        .merge(killmail_stream::routes())
+        .merge(socketkill::routes())
+        .route_layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods([Method::GET, Method::HEAD, Method::POST, Method::OPTIONS])
+                .allow_headers([
+                    header::CONTENT_TYPE,
+                    header::ACCEPT,
+                    header::AUTHORIZATION,
+                    header::HeaderName::from_static("last-event-id"),
+                ]),
+        );
     Router::new()
         .merge(public)
+        .merge(compatibility)
         .fallback(|| async { ApiError::not_found("route not found") })
         .with_state(service)
 }
@@ -1171,10 +1404,17 @@ pub fn router(service: StreamService) -> Router {
 pub fn open_store(config: &Config) -> Result<Arc<dyn StoreView>, StoreError> {
     if let Some(path) = config.store_view.strip_prefix("file:") {
         let path = PathBuf::from(path);
-        let store_dir = if path.join("MANIFEST.json").is_file() { path } else { path.join("store") };
+        let store_dir = if path.join("MANIFEST.json").is_file() {
+            path
+        } else {
+            path.join("store")
+        };
         Ok(Arc::new(LocalStore::open(
             &store_dir,
-            ReaderOpts { block_cache_bytes: config.block_cache_bytes, ..ReaderOpts::default() },
+            ReaderOpts {
+                block_cache_bytes: config.block_cache_bytes,
+                ..ReaderOpts::default()
+            },
             config.io_threads,
             config.io_queue,
         )?))
@@ -1183,7 +1423,10 @@ pub fn open_store(config: &Config) -> Result<Arc<dyn StoreView>, StoreError> {
             .ok()
             .filter(|token| !token.is_empty())
             .map(Arc::from);
-        Ok(Arc::new(RemoteStore::with_token(&config.store_view, token)?))
+        Ok(Arc::new(RemoteStore::with_token(
+            &config.store_view,
+            token,
+        )?))
     }
 }
 
@@ -1199,7 +1442,11 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     let service = StreamService::with_dims(store, config.clone(), Arc::new(SystemClock), dims);
     let running = service.start();
     let metrics = metrics_recorder()?;
-    let metrics_task = tokio::spawn(serve_metrics(config.metrics_listen, metrics, shutdown_signal()));
+    let metrics_task = tokio::spawn(serve_metrics(
+        config.metrics_listen,
+        metrics,
+        shutdown_signal(),
+    ));
     let serving = serve_all(&config.listen, router(service), shutdown_signal()).await;
     running.shutdown().await;
     let metrics_result = metrics_task.await;

@@ -1,3 +1,8 @@
+mod compat;
+mod evekill;
+mod socketkill;
+mod zkill;
+
 pub mod config;
 pub mod day_index;
 pub mod etl;

@@ -9,19 +9,23 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderValue, Method, StatusCode, header},
     response::Response,
-    routing::get,
+    routing::{get, options},
 };
 use kb_core::{
+    compat::CompatBuilder,
     dims::Dims,
     http::{ApiError, CacheControl, metrics_recorder, serve_all, serve_metrics, shutdown_signal},
+    store::StoreView,
 };
 use std::sync::Arc;
 use tower_http::cors::{Any, CorsLayer};
 
 #[derive(Clone)]
-struct AppState {
-    etl: Arc<Etl>,
-    max_limit: usize,
+pub(crate) struct AppState {
+    pub(crate) etl: Arc<Etl>,
+    pub(crate) store: Arc<dyn StoreView>,
+    pub(crate) compat: CompatBuilder,
+    pub(crate) max_limit: usize,
 }
 
 pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
@@ -61,8 +65,17 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
                 .allow_origin(Any)
                 .allow_methods([Method::GET, Method::HEAD]),
         );
+    let api_options = Router::new()
+        .route("/api", options(cors_preflight))
+        .route("/api/{*modifiers}", options(cors_preflight));
+    let store = etl.store();
+    let compat = CompatBuilder::new(etl.dims());
     Router::new()
         .merge(public)
+        .merge(api_options)
+        .merge(crate::zkill::routes())
+        .merge(crate::evekill::routes())
+        .merge(crate::socketkill::routes())
         .fallback(|| async { ApiError::not_found("route not found") })
         .method_not_allowed_fallback(|| async {
             ApiError::new(
@@ -71,7 +84,12 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
                 "method not allowed",
             )
         })
-        .with_state(AppState { etl, max_limit })
+        .with_state(AppState {
+            etl,
+            store,
+            compat,
+            max_limit,
+        })
 }
 
 async fn cors_preflight() -> StatusCode {

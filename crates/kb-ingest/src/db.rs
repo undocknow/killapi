@@ -105,7 +105,12 @@ impl QueueItem {
     }
 
     pub fn hash20(&self) -> Hash20 {
-        Hash20(self.hash.as_slice().try_into().expect("migration enforces 20-byte hashes"))
+        Hash20(
+            self.hash
+                .as_slice()
+                .try_into()
+                .expect("migration enforces 20-byte hashes"),
+        )
     }
 }
 
@@ -268,7 +273,11 @@ impl Database {
                 .expect("recheck pending queue row")
                 .is_some();
             tx.commit().await.expect("commit full enqueue");
-            return if pending { Ok(EnqueueOutcome::Pending) } else { Err(EnqueueError::Full) };
+            return if pending {
+                Ok(EnqueueOutcome::Pending)
+            } else {
+                Err(EnqueueError::Full)
+            };
         }
         sqlx::query("DELETE FROM failed WHERE id = ?")
             .bind(id as i64)
@@ -311,8 +320,16 @@ impl Database {
             .await
     }
 
-    pub async fn key_checked(&self, key_hash: &[u8; 32], now_ms: i64) -> Result<KeyRecord, KeyError> {
-        let key = self.key(key_hash).await.expect("load API key").ok_or(KeyError::NotFound)?;
+    pub async fn key_checked(
+        &self,
+        key_hash: &[u8; 32],
+        now_ms: i64,
+    ) -> Result<KeyRecord, KeyError> {
+        let key = self
+            .key(key_hash)
+            .await
+            .expect("load API key")
+            .ok_or(KeyError::NotFound)?;
         if key.suspended_until > now_ms / 1_000 {
             Err(KeyError::Suspended)
         } else {
@@ -336,13 +353,15 @@ impl Database {
         let tokens = (key.quota_tokens + refill).min(key.burst as f64);
         let allowed = tokens >= 1.0;
         let tokens = if allowed { tokens - 1.0 } else { tokens };
-        sqlx::query("UPDATE api_keys SET quota_tokens = ?, quota_updated_ms = ? WHERE key_hash = ?")
-            .bind(tokens)
-            .bind(now_ms)
-            .bind(key_hash.as_slice())
-            .execute(&mut *tx)
-            .await
-            .expect("update API key quota");
+        sqlx::query(
+            "UPDATE api_keys SET quota_tokens = ?, quota_updated_ms = ? WHERE key_hash = ?",
+        )
+        .bind(tokens)
+        .bind(now_ms)
+        .bind(key_hash.as_slice())
+        .execute(&mut *tx)
+        .await
+        .expect("update API key quota");
         tx.commit().await.expect("commit quota");
         Ok(allowed)
     }
@@ -370,7 +389,7 @@ impl Database {
         .execute(&self.pool)
         .await?
         .rows_affected()
-        == 1)
+            == 1)
     }
 
     pub async fn ensure_peer(&self, name: &str) -> Result<(), sqlx::Error> {
@@ -382,11 +401,13 @@ impl Database {
     }
 
     pub async fn peer_suspended(&self, name: &str, now_ms: i64) -> Result<bool, sqlx::Error> {
-        Ok(sqlx::query_scalar::<_, i64>("SELECT suspended_until FROM peers WHERE name = ?")
-            .bind(name)
-            .fetch_optional(&self.pool)
-            .await?
-            .is_some_and(|until| until > now_ms / 1_000))
+        Ok(
+            sqlx::query_scalar::<_, i64>("SELECT suspended_until FROM peers WHERE name = ?")
+                .bind(name)
+                .fetch_optional(&self.pool)
+                .await?
+                .is_some_and(|until| until > now_ms / 1_000),
+        )
     }
 
     pub async fn claim_next(
@@ -430,6 +451,18 @@ impl Database {
         Ok(None)
     }
 
+    pub async fn defer(&self, id: u32, not_before_ms: i64) -> Result<bool, sqlx::Error> {
+        Ok(
+            sqlx::query("UPDATE queue SET not_before_ms = ? WHERE id = ? AND lease_until_ms = 0")
+                .bind(not_before_ms)
+                .bind(id)
+                .execute(&self.pool)
+                .await?
+                .rows_affected()
+                == 1,
+        )
+    }
+
     pub async fn release(
         &self,
         item: &QueueItem,
@@ -447,7 +480,7 @@ impl Database {
         .execute(&self.pool)
         .await?
         .rows_affected()
-        == 1)
+            == 1)
     }
 
     pub async fn resolve(
@@ -500,27 +533,31 @@ impl Database {
     }
 
     pub async fn queue_status(&self, id: u32) -> Result<Option<QueueStatus>, sqlx::Error> {
-        Ok(sqlx::query_as::<_, (i64,)>("SELECT attempts FROM queue WHERE id = ?")
-            .bind(id as i64)
-            .fetch_optional(&self.pool)
-            .await?
-            .map(|(attempts,)| QueueStatus {
-                attempts: attempts as u32,
-                retrying: attempts > 0,
-            }))
+        Ok(
+            sqlx::query_as::<_, (i64,)>("SELECT attempts FROM queue WHERE id = ?")
+                .bind(id as i64)
+                .fetch_optional(&self.pool)
+                .await?
+                .map(|(attempts,)| QueueStatus {
+                    attempts: attempts as u32,
+                    retrying: attempts > 0,
+                }),
+        )
     }
 
     pub async fn failed_status(&self, id: u32) -> Result<Option<FailedStatus>, sqlx::Error> {
-        Ok(sqlx::query_as::<_, (i64, i64)>("SELECT reason, attempts FROM failed WHERE id = ?")
-            .bind(id as i64)
-            .fetch_optional(&self.pool)
-            .await?
-            .and_then(|(reason, attempts)| {
-                FailReason::from_i64(reason).map(|reason| FailedStatus {
-                    reason,
-                    attempts: attempts as u32,
-                })
-            }))
+        Ok(
+            sqlx::query_as::<_, (i64, i64)>("SELECT reason, attempts FROM failed WHERE id = ?")
+                .bind(id as i64)
+                .fetch_optional(&self.pool)
+                .await?
+                .and_then(|(reason, attempts)| {
+                    FailReason::from_i64(reason).map(|reason| FailedStatus {
+                        reason,
+                        attempts: attempts as u32,
+                    })
+                }),
+        )
     }
 
     pub async fn queue_item(&self, id: u32) -> Result<Option<QueueItem>, sqlx::Error> {
@@ -549,7 +586,8 @@ impl Database {
                 lane: lane as u8,
                 depth: row.map_or(0, |row| row.1 as u64),
                 oldest_age_seconds: row.and_then(|row| {
-                    row.2.map(|oldest| now_ms.saturating_sub(oldest).max(0) as u64 / 1_000)
+                    row.2
+                        .map(|oldest| now_ms.saturating_sub(oldest).max(0) as u64 / 1_000)
                 }),
             });
         }
@@ -571,11 +609,14 @@ async fn update_api_ring(
     bad: bool,
     now_ms: i64,
 ) -> Result<(), sqlx::Error> {
-    let Some(hash) = decode_hash_hex(principal) else { return Ok(()); };
-    let recent = sqlx::query_scalar::<_, i64>("SELECT recent_outcomes FROM api_keys WHERE key_hash = ?")
-        .bind(hash.as_slice())
-        .fetch_optional(&mut **tx)
-        .await?;
+    let Some(hash) = decode_hash_hex(principal) else {
+        return Ok(());
+    };
+    let recent =
+        sqlx::query_scalar::<_, i64>("SELECT recent_outcomes FROM api_keys WHERE key_hash = ?")
+            .bind(hash.as_slice())
+            .fetch_optional(&mut **tx)
+            .await?;
     if let Some(recent) = recent {
         let ring = shift_ring(recent, bad);
         let suspend = ring.count_ones() >= 20;

@@ -164,6 +164,12 @@ Main public surfaces:
 
 See the [API reference](docs/API.md) for parameters, response formats, pagination, filters, caching, and examples.
 
+## Provider-compatible APIs
+
+The public edge also exposes host-replacement-compatible zKillboard, EVE-KILL, killmail.stream, and SocketKill routes. These include zKillboard modifiers/R2Z2/submissions, EVE-KILL killmail/history/feed APIs, killmail.stream full/fast long polling and RedisQ, and SocketKill REST plus Engine.IO HTTP polling. Actual WebSocket upgrades are optional; native `/v1` behavior is unchanged.
+
+See [Provider compatibility](docs/COMPATIBILITY.md) for the complete route inventory, examples, and locally available metadata versus nullable enrichment fields.
+
 ## Data lifecycle and consistency
 
 1. A feed, authorized ESI poller, peer, backfill, or public submission supplies an ID/hash pair.
