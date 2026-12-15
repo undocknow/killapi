@@ -1,0 +1,12 @@
+data_dir = "t"
+store_view = "file:t"
+clickhouse_url = "http://127.0.0.1:18123"
+clickhouse_user = "kb_etl"
+clickhouse_password_env = "KB_CH_ETL_PASSWORD"
+items = true
+batch_events = 2000
+batch_ms = 100
+metrics_listen = "127.0.0.1:19108"
+block_cache_bytes = 67108864
+bulk_concurrency = 4
+rebuild_grace_secs = 0

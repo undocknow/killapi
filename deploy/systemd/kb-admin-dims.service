@@ -1,0 +1,36 @@
+[Unit]
+Description=Fetch EVE static data dimensions and load ClickHouse
+After=kb-clickhouse.service network-online.target
+Wants=kb-clickhouse.service network-online.target
+RequiresMountsFor=/var/lib/killapi
+
+[Service]
+Type=oneshot
+User=killapi
+Group=killapi
+WorkingDirectory=/var/lib/killapi
+EnvironmentFile=/etc/killapi/secrets.env
+ExecStart=/usr/local/bin/kb-admin dims fetch --out /var/lib/killapi/sde
+ExecStartPost=/usr/local/bin/kb-olap --config /etc/killapi/olap.toml dims load
+TimeoutStartSec=1800s
+TimeoutStopSec=60s
+MemoryMax=512M
+LimitNOFILE=65536
+Nice=10
+IOSchedulingClass=idle
+UMask=0007
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/killapi/sde /var/lib/killapi/olap

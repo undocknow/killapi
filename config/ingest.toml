@@ -1,0 +1,23 @@
+data_dir = "/var/lib/killapi"
+store_url = "unix:/run/killapi/store.sock"
+store_view = "file:/var/lib/killapi"
+listen = ["unix:/run/killapi/ingest.sock"]
+internal_listen = ["unix:/run/killapi/ingest-internal.sock"]
+metrics_listen = "127.0.0.1:9103"
+internal_token_env = "KB_INTERNAL_TOKEN"
+
+[esi]
+base_url = "https://esi.evetech.net"
+compat_date = "2020-01-01"
+user_agent = ""                   # REQUIRED: app name/version + contact
+tokens_per_window = 1800
+window_secs = 900
+untrusted_share = 0.2
+peer_share = 0.2
+max_inflight = 4
+request_timeout_secs = 15
+
+[limits]
+max_pending = 200000
+submit_max_items = 500
+submit_max_body_bytes = 131072

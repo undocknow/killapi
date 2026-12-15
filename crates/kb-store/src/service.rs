@@ -1,0 +1,462 @@
+use crate::config::{Config, next_seal_epoch};
+use crate::engine::{AppendResult, MAX_APPEND_BYTES, ParsedFrame, Store, decode_append_frames};
+use axum::body::{Body, to_bytes};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use bytes::{Bytes, BytesMut};
+use kb_core::http::{
+    ApiError, InternalAuth, require_internal, serve_all, serve_metrics, shutdown_signal,
+};
+use kb_core::store::{FormatRegistry, Reader, RemoteState, StoreError, encode_append_frame, now};
+use serde::Deserialize;
+use std::collections::VecDeque;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+const EVENT_CONTENT_TYPE: &str = "application/octet-stream";
+
+enum Command {
+    Append {
+        frames: Vec<ParsedFrame>,
+        reply: oneshot::Sender<Result<Vec<AppendResult>, StoreError>>,
+    },
+    Seal {
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+    Shutdown {
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+}
+
+#[derive(Clone)]
+pub struct WriterHandle {
+    sender: mpsc::Sender<Command>,
+    reader: Arc<Reader>,
+    formats: Arc<RwLock<FormatRegistry>>,
+}
+
+impl WriterHandle {
+    pub fn start(store: Store) -> (Self, JoinHandle<()>) {
+        let (sender, receiver) = mpsc::channel(256);
+        let handle = Self {
+            sender,
+            reader: store.reader().clone(),
+            formats: store.format_registry(),
+        };
+        let task = tokio::spawn(run_writer(store, receiver));
+        (handle, task)
+    }
+
+    pub fn reader(&self) -> &Arc<Reader> {
+        &self.reader
+    }
+
+    pub async fn append(&self, frames: Vec<ParsedFrame>) -> Result<Vec<AppendResult>, StoreError> {
+        let (reply, response) = oneshot::channel();
+        self.sender
+            .send(Command::Append { frames, reply })
+            .await
+            .map_err(|_| StoreError::Unavailable { retry_after: 1 })?;
+        response
+            .await
+            .map_err(|_| StoreError::Unavailable { retry_after: 1 })?
+    }
+
+    pub async fn seal_now(&self) -> Result<(), StoreError> {
+        let (reply, response) = oneshot::channel();
+        self.sender
+            .send(Command::Seal { reply })
+            .await
+            .map_err(|_| StoreError::Unavailable { retry_after: 1 })?;
+        response
+            .await
+            .map_err(|_| StoreError::Unavailable { retry_after: 1 })?
+    }
+
+    pub async fn shutdown(&self) -> Result<(), StoreError> {
+        let (reply, response) = oneshot::channel();
+        self.sender
+            .send(Command::Shutdown { reply })
+            .await
+            .map_err(|_| StoreError::Unavailable { retry_after: 1 })?;
+        response
+            .await
+            .map_err(|_| StoreError::Unavailable { retry_after: 1 })?
+    }
+}
+
+async fn run_writer(mut store: Store, mut receiver: mpsc::Receiver<Command>) {
+    if let Err(error) = store.seal_scheduled(false) {
+        tracing::error!(%error, "startup sealing failed");
+    }
+    let group_delay = Duration::from_millis(store_config_group_ms(&store));
+    let group_max = store_config_group_max(&store);
+    let seal_at = store_config_seal_at(&store).to_owned();
+    let seal_bytes = store_config_seal_bytes(&store);
+    let mut next_seal = next_seal_epoch(now(), &seal_at).expect("validated seal time");
+    let mut last_event_sync = tokio::time::Instant::now();
+    let mut tick = tokio::time::interval(Duration::from_millis(200));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut deferred = VecDeque::new();
+    loop {
+        let command = if let Some(command) = deferred.pop_front() {
+            Some(command)
+        } else {
+            tokio::select! {
+                command = receiver.recv() => command,
+                _ = tick.tick() => {
+                    if let Err(error) = maintenance(&mut store, &seal_at, &mut next_seal, seal_bytes, &mut last_event_sync).await {
+                        tracing::error!(%error, "store maintenance failed");
+                    }
+                    continue;
+                }
+            }
+        };
+        let Some(command) = command else {
+            if let Err(error) = store.sync_events() {
+                tracing::error!(%error, "final event sync failed");
+            }
+            break;
+        };
+        match command {
+            Command::Append { frames, reply } => {
+                let mut replies = vec![reply];
+                let mut batches = vec![frames];
+                let mut count = batches[0].len();
+                let deadline = tokio::time::Instant::now() + group_delay;
+                while count < group_max {
+                    tokio::select! {
+                        command = receiver.recv() => {
+                            match command {
+                                Some(Command::Append { frames, reply }) => {
+                                    count += frames.len();
+                                    batches.push(frames);
+                                    replies.push(reply);
+                                }
+                                Some(command) => deferred.push_back(command),
+                                None => break,
+                            }
+                        }
+                        _ = tokio::time::sleep_until(deadline) => break,
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        break;
+                    }
+                }
+                match store.append_batch(batches) {
+                    Ok(results) => {
+                        for (reply, result) in replies.into_iter().zip(results) {
+                            let _ = reply.send(Ok(result));
+                        }
+                    }
+                    Err(error) => {
+                        for reply in replies {
+                            let _ = reply.send(Err(error.clone()));
+                        }
+                    }
+                }
+            }
+            Command::Seal { reply } => {
+                let _ = reply.send(store.seal_now());
+            }
+            Command::Shutdown { reply } => {
+                let _ = reply.send(store.sync_events());
+                break;
+            }
+        }
+    }
+}
+
+async fn maintenance(
+    store: &mut Store,
+    seal_at: &str,
+    next_seal: &mut u64,
+    seal_bytes: u64,
+    last_event_sync: &mut tokio::time::Instant,
+) -> Result<(), StoreError> {
+    if last_event_sync.elapsed() >= Duration::from_secs(1) {
+        store.sync_events()?;
+        *last_event_sync = tokio::time::Instant::now();
+    }
+    let size_triggered = store.unsealed_bytes() > seal_bytes;
+    if size_triggered || now() as u64 >= *next_seal {
+        store.seal_scheduled(size_triggered)?;
+        *next_seal = next_seal_epoch(now(), seal_at)
+            .map_err(|error| StoreError::invalid(error.to_string()))?;
+    }
+    Ok(())
+}
+
+// Accessors keep the writer task independent of public engine internals.
+fn store_config_group_ms(store: &Store) -> u64 {
+    store.config().group_commit_ms
+}
+fn store_config_group_max(store: &Store) -> usize {
+    store.config().group_commit_max
+}
+fn store_config_seal_at(store: &Store) -> &str {
+    &store.config().seal_at_utc
+}
+fn store_config_seal_bytes(store: &Store) -> u64 {
+    store.config().seal_unsealed_bytes
+}
+
+#[derive(Clone)]
+struct AppState {
+    writer: WriterHandle,
+    min_free_bytes: u64,
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    #[serde(default)]
+    after_seq: u64,
+    #[serde(default = "default_event_limit")]
+    limit: usize,
+}
+
+fn default_event_limit() -> usize {
+    5_000
+}
+
+#[derive(Deserialize)]
+struct PackFramesQuery {
+    after_id: Option<u32>,
+    max_bytes: Option<usize>,
+}
+
+#[derive(serde::Serialize)]
+struct AppendResponse {
+    results: Vec<AppendResult>,
+}
+
+pub fn router(writer: WriterHandle, auth: InternalAuth, min_free_bytes: u64) -> Router {
+    let app_state = AppState {
+        writer,
+        min_free_bytes,
+    };
+    Router::new()
+        .route("/internal/v1/formats", get(formats))
+        .route("/internal/v1/state", get(state))
+        .route("/internal/v1/events", get(events))
+        .route("/internal/v1/records/{id}", get(record).head(record_head))
+        .route("/internal/v1/packs/{pack}/frames", get(pack_frames))
+        .route("/internal/v1/append", post(append))
+        .layer(middleware::from_fn_with_state(auth, require_internal))
+        .with_state(app_state)
+}
+
+async fn formats(State(state): State<AppState>) -> Json<Vec<kb_core::store::FormatInfo>> {
+    Json(
+        state
+            .writer
+            .formats
+            .read()
+            .expect("format registry lock")
+            .formats()
+            .to_vec(),
+    )
+}
+
+async fn state(State(state): State<AppState>) -> Result<Json<RemoteState>, ApiError> {
+    let snapshot = state
+        .writer
+        .reader
+        .try_snapshot()
+        .map_err(api_store_error)?;
+    let free_bytes = free_bytes(&state).map_err(api_store_error)?;
+    let mut remote = snapshot.state().map_err(api_store_error)?;
+    remote.free_bytes = free_bytes;
+    remote.formats = state
+        .writer
+        .formats
+        .read()
+        .expect("format registry lock")
+        .formats()
+        .to_vec();
+    Ok(Json(remote))
+}
+
+async fn events(
+    State(state): State<AppState>,
+    Query(query): Query<EventsQuery>,
+) -> Result<Response, ApiError> {
+    let limit = query.limit.min(5_000);
+    let events = state
+        .writer
+        .reader
+        .events_after(query.after_seq, limit)
+        .map_err(api_store_error)?;
+    let mut bytes = BytesMut::with_capacity(events.len() * kb_core::store::EVENT_RECORD_BYTES);
+    for event in events {
+        bytes.extend_from_slice(&event.encode());
+    }
+    Ok(with_content_type(bytes.freeze(), EVENT_CONTENT_TYPE))
+}
+
+async fn record(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id)?;
+    let record = state
+        .writer
+        .reader
+        .get(id)
+        .map_err(api_store_error)?
+        .ok_or_else(|| ApiError::not_found("killmail is not present"))?;
+    let fmt_key = {
+        let registry = state.writer.formats.read().expect("format registry lock");
+        registry
+            .get(record.fmt)
+            .ok_or_else(|| ApiError::internal("record format is absent"))?
+            .fmt_key()
+    };
+    let frame = encode_append_frame(&record, &fmt_key).map_err(api_store_error)?;
+    Ok(with_content_type(frame, EVENT_CONTENT_TYPE))
+}
+
+async fn record_head(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_id(&id)?;
+    let snapshot = state
+        .writer
+        .reader
+        .try_snapshot()
+        .map_err(api_store_error)?;
+    if snapshot.has(id) {
+        Ok(StatusCode::OK.into_response())
+    } else {
+        Err(ApiError::not_found("killmail is not present"))
+    }
+}
+
+async fn pack_frames(
+    State(state): State<AppState>,
+    Path(pack): Path<String>,
+    Query(query): Query<PackFramesQuery>,
+) -> Result<Response, ApiError> {
+    let pack_no = pack
+        .parse::<u32>()
+        .map_err(|_| ApiError::bad_request("invalid pack number"))?;
+    let snapshot = state
+        .writer
+        .reader
+        .try_snapshot()
+        .map_err(api_store_error)?;
+    let chunk = snapshot
+        .pack_chunk(pack_no, query.after_id, query.max_bytes.unwrap_or(usize::MAX))
+        .map_err(api_store_error)?;
+    let registry = state.writer.formats.read().expect("format registry lock");
+    let mut bytes = BytesMut::new();
+    for record in chunk.records {
+        let format = registry
+            .get(record.fmt)
+            .ok_or_else(|| ApiError::internal("record format is absent"))?;
+        bytes.extend_from_slice(
+            &encode_append_frame(&record, &format.fmt_key()).map_err(api_store_error)?,
+        );
+    }
+    Ok(with_content_type(bytes.freeze(), EVENT_CONTENT_TYPE))
+}
+
+async fn append(State(state): State<AppState>, request: Request) -> Result<Response, ApiError> {
+    let body = to_bytes(request.into_body(), MAX_APPEND_BYTES + 1)
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                "append body exceeds 32 MiB",
+            )
+        })?;
+    if body.len() > MAX_APPEND_BYTES {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "append body exceeds 32 MiB",
+        ));
+    }
+    if free_bytes(&state).map_err(api_store_error)? < state.min_free_bytes {
+        return Err(ApiError::unavailable(
+            "store free space is below min_free_bytes",
+            60,
+        ));
+    }
+    let frames = decode_append_frames(&body).map_err(ApiError::bad_request)?;
+    let results = state.writer.append(frames).await.map_err(api_store_error)?;
+    Ok(Json(AppendResponse { results }).into_response())
+}
+
+fn free_bytes(state: &AppState) -> Result<u64, StoreError> {
+    // The writer owns no mutable state for statvfs; any store path is sufficient.
+    let paths = state.writer.reader.paths();
+    let mut minimum = u64::MAX;
+    for path in [&paths.journal, &paths.events, &paths.packs] {
+        let stats = rustix::fs::statvfs(path).map_err(|error| {
+            StoreError::io_at(
+                path,
+                std::io::Error::from_raw_os_error(error.raw_os_error()),
+            )
+        })?;
+        minimum = minimum
+            .min((stats.f_bavail as u128 * stats.f_frsize as u128).min(u64::MAX as u128) as u64);
+    }
+    Ok(minimum)
+}
+
+fn parse_id(value: &str) -> Result<u32, ApiError> {
+    value
+        .parse::<kb_core::ids::KillId>()
+        .map(|id| id.0)
+        .map_err(|error| ApiError::bad_request(error.to_string()))
+}
+
+fn with_content_type(bytes: Bytes, content_type: &'static str) -> Response {
+    let mut response = Body::from(bytes).into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+}
+
+fn api_store_error(error: StoreError) -> ApiError {
+    match error {
+        StoreError::Unavailable { retry_after } => {
+            ApiError::unavailable("store I/O queue is full", retry_after)
+        }
+        StoreError::Invalid(message) => ApiError::bad_request(message),
+        StoreError::Remote { .. } => ApiError::internal(error.to_string()),
+        _ => ApiError::unavailable(error.to_string(), 1),
+    }
+}
+
+pub async fn serve(config: Config, store: Store) -> anyhow::Result<()> {
+    let auth = InternalAuth::from_env(&config.internal_token_env, &config.listen)?;
+    let min_free_bytes = config.min_free_bytes;
+    let metrics = kb_core::http::metrics_recorder()?;
+    let metrics_task = tokio::spawn(serve_metrics(
+        config.metrics_listen,
+        metrics,
+        shutdown_signal(),
+    ));
+    let (writer, writer_task) = WriterHandle::start(store);
+    let app = router(writer.clone(), auth, min_free_bytes);
+    let serving = serve_all(&config.listen, app, shutdown_signal()).await;
+    let shutdown = writer.shutdown().await;
+    let writer_result = writer_task.await;
+    let metrics_result = metrics_task.await;
+    serving?;
+    shutdown?;
+    writer_result?;
+    metrics_result??;
+    Ok(())
+}

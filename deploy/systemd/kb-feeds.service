@@ -1,0 +1,39 @@
+[Unit]
+Description=killapi third-party feed supervisor
+After=kb-ingest.service network-online.target
+Wants=kb-ingest.service network-online.target
+RequiresMountsFor=/var/lib/killapi
+
+[Service]
+Type=simple
+User=killapi
+Group=killapi
+WorkingDirectory=/var/lib/killapi
+EnvironmentFile=/etc/killapi/secrets.env
+ExecStart=/usr/local/bin/kb-feeds --config /etc/killapi/feeds.toml
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=0
+TimeoutStopSec=60s
+KillSignal=SIGTERM
+MemoryMax=100M
+LimitNOFILE=65536
+UMask=0007
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/killapi/feeds
+
+[Install]
+WantedBy=multi-user.target

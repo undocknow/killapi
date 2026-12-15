@@ -1,0 +1,13 @@
+data_dir = "/var/lib/killapi"
+store_view = "file:/var/lib/killapi"
+clickhouse_url = "http://127.0.0.1:8123"
+clickhouse_user = "kb_graphql"
+clickhouse_password_env = "KB_CH_API_PASSWORD"
+listen = ["unix:/run/killapi/graphql.sock"]
+metrics_listen = "127.0.0.1:9109"
+cache_ttl_secs = 30
+max_window_days = 366
+block_cache_bytes = 268435456
+io_threads = 8
+io_queue = 256
+internal_token_env = "KB_INTERNAL_TOKEN"

@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly EVE static data refresh
+
+[Timer]
+OnCalendar=Mon *-*-* 04:30:00 UTC
+RandomizedDelaySec=3600
+Persistent=true
+Unit=kb-admin-dims.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,39 @@
+[Unit]
+Description=killapi public nginx edge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=killapi
+Group=killapi
+WorkingDirectory=/var/lib/killapi
+ExecStart=/usr/sbin/nginx -c /etc/nginx/nginx.conf -g 'daemon off;'
+ExecReload=/usr/sbin/nginx -c /etc/nginx/nginx.conf -t
+ExecReload=/usr/sbin/nginx -c /etc/nginx/nginx.conf -s reload
+ExecStop=/usr/sbin/nginx -c /etc/nginx/nginx.conf -s quit
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=30s
+TimeoutStopSec=60s
+KillSignal=SIGQUIT
+MemoryMax=512M
+LimitNOFILE=262144
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+ReadWritePaths=/var/log/nginx /var/cache/nginx /run
+
+[Install]
+WantedBy=multi-user.target

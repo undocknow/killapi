@@ -1,0 +1,6 @@
+data_dir = "t"
+listen = ["unix:t/store.sock"]
+metrics_listen = "127.0.0.1:19101"
+min_free_bytes = 0
+block_cache_bytes = 67108864
+group_commit_ms = 100

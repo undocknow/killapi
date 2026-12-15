@@ -1,0 +1,42 @@
+[Unit]
+Description=killapi durable submission and ESI ingest service
+After=kb-store.service network-online.target
+Wants=kb-store.service network-online.target
+RequiresMountsFor=/var/lib/killapi /srv/killapi/bulk
+
+[Service]
+Type=simple
+User=killapi
+Group=killapi
+WorkingDirectory=/var/lib/killapi
+EnvironmentFile=/etc/killapi/secrets.env
+ExecStart=/usr/local/bin/kb-ingest --config /etc/killapi/ingest.toml
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=0
+TimeoutStopSec=60s
+KillSignal=SIGTERM
+MemoryMax=250M
+LimitNOFILE=65536
+UMask=0007
+RuntimeDirectory=killapi
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/killapi/ingest /run/killapi
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,30 @@
+[Unit]
+Description=Refresh Cloudflare ranges for killapi nginx
+After=kb-nginx.service network-online.target
+Wants=kb-nginx.service network-online.target
+
+[Service]
+Type=oneshot
+User=killapi
+Group=killapi
+ExecStart=/usr/local/bin/killapi-update-cloudflare-ips /etc/nginx/conf.d/cloudflare-ips.conf
+ExecStartPost=/usr/sbin/nginx -c /etc/nginx/nginx.conf -t
+ExecStartPost=/usr/sbin/nginx -c /etc/nginx/nginx.conf -s reload
+TimeoutStartSec=120s
+MemoryMax=64M
+LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/etc/nginx/conf.d

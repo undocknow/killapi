@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily ESI schema compatibility watch
+
+[Timer]
+OnCalendar=*-*-* 03:20:00 UTC
+RandomizedDelaySec=900
+Persistent=true
+Unit=kb-admin-schema-watch.service
+
+[Install]
+WantedBy=timers.target

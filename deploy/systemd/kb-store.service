@@ -1,0 +1,41 @@
+[Unit]
+Description=killapi sole store writer
+After=local-fs.target
+RequiresMountsFor=/var/lib/killapi /srv/killapi/bulk
+
+[Service]
+Type=simple
+User=killapi
+Group=killapi
+WorkingDirectory=/var/lib/killapi
+EnvironmentFile=/etc/killapi/secrets.env
+ExecStart=/usr/local/bin/kb-store --config /etc/killapi/store.toml serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=0
+TimeoutStopSec=60s
+KillSignal=SIGTERM
+MemoryMax=600M
+LimitNOFILE=65536
+UMask=0007
+RuntimeDirectory=killapi
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/killapi/store /srv/killapi/bulk/packs /srv/killapi/bulk/events /run/killapi
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.60
+    restart: unless-stopped
+    mem_limit: 4g
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+      KB_CH_ETL_PASSWORD: ${KB_CH_ETL_PASSWORD:?set KB_CH_ETL_PASSWORD}
+      KB_CH_API_PASSWORD: ${KB_CH_API_PASSWORD:?set KB_CH_API_PASSWORD}
+    volumes:
+      - /srv/killapi/bulk/clickhouse:/var/lib/clickhouse
+      - ./config.d:/etc/clickhouse-server/config.d:ro
+      - ./users.d:/etc/clickhouse-server/users.d:ro
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"

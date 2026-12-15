@@ -1,0 +1,6 @@
+data_dir = "t"
+store_view = "file:t"
+listen = ["tcp:127.0.0.1:28082"]
+metrics_listen = "127.0.0.1:19102"
+block_cache_bytes = 67108864
+dump_dir = "t/dump"

@@ -1,0 +1,36 @@
+[package]
+name = "kb-testkit"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+clap.workspace = true
+hex.workspace = true
+jsonwebtoken = { workspace = true, features = ["rust_crypto"] }
+kb-core.workspace = true
+mimalloc.workspace = true
+rand.workspace = true
+rsa = "0.9"
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+time.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+
+[[bin]]
+name = "kb-mock"
+path = "src/bin/kb-mock.rs"

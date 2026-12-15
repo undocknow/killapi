@@ -1,0 +1,89 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+anyhow = "1"
+arc-swap = "1"
+arrow-array = "57"
+arrow-schema = "57"
+async-graphql = "7.2"
+async-graphql-axum = "7.2"
+async-stream = "0.3"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["json", "macros", "query"] }
+base64 = "0.22"
+bzip2 = "0.6"
+bytes = "1"
+chacha20poly1305 = "0.11"
+clap = { version = "4", features = ["derive", "env"] }
+clickhouse = "0.15"
+crc32c = "0.6"
+flume = "0.11"
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+http = "1"
+http-body-util = "0.1"
+httpdate = "1"
+hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2", "server-auto", "tokio"] }
+jsonwebtoken = "12"
+kb-core = { path = "crates/kb-core" }
+kb-testkit = { path = "crates/kb-testkit" }
+memchr = "2"
+metrics = "0.24"
+metrics-exporter-prometheus = "0.17"
+metrics-util = "0.20"
+mimalloc = "0.1"
+moka = { version = "0.12", features = ["sync", "future"] }
+parquet = "57"
+parking_lot = "0.12"
+proptest = "1"
+rand = "0.9"
+rayon = "1"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip", "brotli", "json", "stream"] }
+roaring = "0.12"
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+sha1 = "0.10"
+sha2 = "0.10"
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
+socket2 = "0.6"
+tantivy = "0.27"
+tar = "0.4"
+tempfile = "3"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+tokio-util = { version = "0.7", features = ["codec", "rt", "io", "io-util"] }
+toml = "0.9"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "limit", "request-id", "set-header"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+zstd = "0.14"
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 8
+strip = true

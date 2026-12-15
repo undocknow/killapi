@@ -1,0 +1,12 @@
+data_dir = "t/crash-data"
+store_view = "file:t"
+clickhouse_url = "http://127.0.0.1:32769"
+clickhouse_user = "kb_test"
+clickhouse_password_env = "KB_TEST_CH_PASSWORD"
+items = true
+batch_events = 2000
+batch_ms = 100
+metrics_listen = "127.0.0.1:19118"
+block_cache_bytes = 67108864
+bulk_concurrency = 1
+rebuild_grace_secs = 0

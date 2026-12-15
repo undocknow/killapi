@@ -1,0 +1,8 @@
+data_dir = "t"
+store_view = "file:t"
+clickhouse_url = "http://127.0.0.1:18123"
+clickhouse_user = "kb_graphql"
+clickhouse_password_env = "KB_CH_API_PASSWORD"
+listen = ["tcp:127.0.0.1:28083"]
+metrics_listen = "127.0.0.1:19109"
+block_cache_bytes = 67108864

@@ -1,0 +1,63 @@
+{
+  "format": 1,
+  "store_id": "9e323d74-130c-44d6-b019-e484f1ac1991",
+  "version": 4,
+  "generated_at": 1796918382,
+  "id_shift": 16,
+  "block_shift": 8,
+  "high_seq": 2,
+  "sealed_seq": 0,
+  "packs": [
+    {
+      "n": 1805,
+      "gen": 1,
+      "size": 7775283,
+      "records": 41910,
+      "min_id": 118294119,
+      "max_id": 118358015,
+      "sha256": "3f8e44989947d3c162cd2cb2722bcc44b43f182cd49967462b4a6f9d6101b891"
+    },
+    {
+      "n": 1806,
+      "gen": 1,
+      "size": 2633171,
+      "records": 14181,
+      "min_id": 118358016,
+      "max_id": 118382016,
+      "sha256": "6da66791deb7509c3bbe3724e76c53767169df4a8a1ea22661f0f502c990815f"
+    }
+  ],
+  "journals": [
+    {
+      "first_seq": 1,
+      "size": 16,
+      "closed": false,
+      "sealed": false,
+      "sha256": null
+    }
+  ],
+  "events": [
+    {
+      "first_seq": 1,
+      "size": 112,
+      "closed": false,
+      "sha256": null
+    }
+  ],
+  "formats": [
+    {
+      "id": 1,
+      "family": "esi-killmail",
+      "compat": "2020-01-01",
+      "origin": "esi",
+      "media_type": "application/json"
+    },
+    {
+      "id": 2,
+      "family": "esi-killmail",
+      "compat": null,
+      "origin": "everef",
+      "media_type": "application/json"
+    }
+  ]
+}

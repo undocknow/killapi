@@ -1,0 +1,16 @@
+[
+  {
+    "id": 1,
+    "family": "esi-killmail",
+    "compat": "2020-01-01",
+    "origin": "esi",
+    "media_type": "application/json"
+  },
+  {
+    "id": 2,
+    "family": "esi-killmail",
+    "compat": null,
+    "origin": "everef",
+    "media_type": "application/json"
+  }
+]

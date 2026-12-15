@@ -1,0 +1,42 @@
+[Unit]
+Description=killapi ClickHouse container
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+RequiresMountsFor=/srv/killapi/bulk
+
+[Service]
+Type=oneshot
+User=killapi
+Group=killapi
+SupplementaryGroups=docker
+WorkingDirectory=/etc/killapi/clickhouse
+Environment=DOCKER_CONFIG=/var/lib/killapi/docker
+EnvironmentFile=/etc/killapi/secrets.env
+ExecStart=/usr/bin/docker compose --env-file /etc/killapi/secrets.env -f /etc/killapi/clickhouse/compose.yml up -d --no-deps clickhouse
+ExecStop=/usr/bin/docker compose --env-file /etc/killapi/secrets.env -f /etc/killapi/clickhouse/compose.yml stop clickhouse
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=120s
+TimeoutStopSec=120s
+MemoryMax=4G
+LimitNOFILE=65536
+UMask=0007
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/srv/killapi/bulk/clickhouse /var/lib/killapi/docker
+
+[Install]
+WantedBy=multi-user.target

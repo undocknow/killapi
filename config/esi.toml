@@ -1,0 +1,22 @@
+data_dir = "/var/lib/killapi"
+ingest_url = "unix:/run/killapi/ingest-internal.sock"
+store_view = "file:/var/lib/killapi"
+listen = ["unix:/run/killapi/esi.sock"]
+metrics_listen = "127.0.0.1:9104"
+internal_token_env = "KB_INTERNAL_TOKEN"
+user_agent = ""                   # REQUIRED: app name/version + contact
+compat_date = "2020-01-01"
+base_url = "https://esi.evetech.net"
+request_timeout_secs = 15
+
+[sso]
+client_id = ""
+redirect_uri = ""
+metadata_url = "https://login.eveonline.com/.well-known/oauth-authorization-server"
+# Secrets are environment-only: KB_SSO_CLIENT_SECRET, KB_SESSION_KEY,
+# KB_TOKEN_KEY, and optionally KB_TOKEN_KEY_PREV.
+
+[feeds]
+min_poll_secs = 300
+max_pages_per_cycle = 10
+concurrency = 2

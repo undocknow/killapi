@@ -1,0 +1,39 @@
+data_dir = "/var/lib/killapi"
+ingest_url = "unix:/run/killapi/ingest-internal.sock"
+metrics_listen = "127.0.0.1:9105"
+internal_token_env = "KB_INTERNAL_TOKEN"
+user_agent = ""                           # REQUIRED: app name/version + contact; R2Z2 rejects blank UAs
+peer_interval_secs = 30
+peer_antientropy_secs = 3600
+antientropy_packs = 8
+
+# Independent cooperating sites; each peer follows its own feed and dump.
+# [[peers]]
+# name = "site-b"
+# base_url = "https://site-b.example.org"
+
+[failover]
+order = ["r2z2", "killmail_stream", "socketkill"]
+dead_after_errors_secs = 120
+dead_after_silent_secs = 900
+probe_primary_secs = 600
+min_dwell_secs = 300
+
+[r2z2]
+enabled = true
+base_url = "https://r2z2.zkillboard.com"
+idle_sleep_ms = 6000
+drain_sleep_ms = 100
+max_rps = 10
+gapfill_days = 7
+
+[killmail_stream]
+enabled = true
+base_url = "https://killmail.stream"
+queue_id = ""                             # blank generates a random durable ID; set explicitly to override
+poll_timeout_secs = 75
+
+[socketkill]
+enabled = true
+base_url = "https://ws.socketkill.com"
+origin = "https://socketkill.com"

@@ -1,0 +1,16 @@
+data_dir = "/var/lib/killapi"
+listen = ["unix:/run/killapi/store.sock", "tcp:127.0.0.1:8081"]
+packs_dir = "/srv/killapi/bulk/packs"
+events_dir = "/srv/killapi/bulk/events"
+journal_dir = "/var/lib/killapi/store/journal"
+metrics_listen = "127.0.0.1:9101"
+seal_at_utc = "00:10"
+journal_roll_bytes = 67108864
+journal_retention_hours = 72
+pack_gc_grace_secs = 600
+min_free_bytes = 5368709120
+block_cache_bytes = 268435456
+group_commit_ms = 20
+group_commit_max = 256
+internal_token_env = "KB_INTERNAL_TOKEN"
+seal_unsealed_bytes = 536870912

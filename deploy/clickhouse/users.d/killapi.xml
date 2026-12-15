@@ -1,0 +1,64 @@
+<clickhouse>
+    <profiles>
+        <etl>
+            <max_memory_usage>2000000000</max_memory_usage>
+            <async_insert>0</async_insert>
+        </etl>
+        <api>
+            <readonly>1</readonly>
+            <max_execution_time>8</max_execution_time>
+            <max_rows_to_read>500000000</max_rows_to_read>
+            <max_bytes_to_read>3221225472</max_bytes_to_read>
+            <max_result_rows>10000</max_result_rows>
+            <max_memory_usage>2500000000</max_memory_usage>
+            <max_threads>4</max_threads>
+            <max_concurrent_queries_for_user>6</max_concurrent_queries_for_user>
+            <max_ast_elements>2000</max_ast_elements>
+            <timeout_overflow_mode>throw</timeout_overflow_mode>
+            <constraints>
+                <readonly><const/></readonly>
+                <max_execution_time><const/></max_execution_time>
+                <max_rows_to_read><const/></max_rows_to_read>
+                <max_bytes_to_read><const/></max_bytes_to_read>
+                <max_result_rows><const/></max_result_rows>
+                <max_memory_usage><const/></max_memory_usage>
+                <max_threads><const/></max_threads>
+                <max_concurrent_queries_for_user><const/></max_concurrent_queries_for_user>
+                <max_ast_elements><const/></max_ast_elements>
+                <timeout_overflow_mode><const/></timeout_overflow_mode>
+            </constraints>
+        </api>
+    </profiles>
+    <users>
+        <kb_etl>
+            <password from_env="KB_CH_ETL_PASSWORD"/>
+            <profile>etl</profile>
+            <networks><ip>::/0</ip></networks>
+            <grants>
+                <query>GRANT SELECT, dictGet, INSERT, CREATE, DROP, TRUNCATE, ALTER ON kb.*</query>
+                <query>GRANT SYSTEM RELOAD DICTIONARY ON *.*</query>
+            </grants>
+        </kb_etl>
+        <kb_graphql>
+            <password from_env="KB_CH_API_PASSWORD"/>
+            <profile>api</profile>
+            <quota>kb_api_quota</quota>
+            <networks><ip>::/0</ip></networks>
+            <grants>
+                <query>GRANT SELECT, dictGet ON kb.*</query>
+            </grants>
+        </kb_graphql>
+    </users>
+    <quotas>
+        <kb_api_quota>
+            <interval>
+                <duration>60</duration>
+                <queries>600</queries>
+                <errors>0</errors>
+                <result_rows>0</result_rows>
+                <read_rows>0</read_rows>
+                <execution_time>0</execution_time>
+            </interval>
+        </kb_api_quota>
+    </quotas>
+</clickhouse>
