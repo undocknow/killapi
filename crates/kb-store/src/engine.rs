@@ -499,6 +499,9 @@ impl Store {
             .filter(|meta| meta.closed && !meta.sealed)
             .cloned()
             .collect();
+        let mut groups = BTreeMap::<u32, Vec<Record>>::new();
+        let mut sealed_files = Vec::with_capacity(candidates.len());
+        let mut sealed_seq = self.manifest.sealed_seq;
         for meta in candidates {
             let path = journal_path(&self.paths, meta.first_seq);
             let scan = scan_journal(&path)?;
@@ -513,7 +516,6 @@ impl Store {
                 }));
             }
             let file = File::open(&path).map_err(|e| StoreError::io_at(&path, e))?;
-            let mut groups = BTreeMap::<u32, Vec<Record>>::new();
             for entry in &scan.entries {
                 let value = entry.read(&file, &path)?;
                 groups
@@ -521,35 +523,37 @@ impl Store {
                     .or_default()
                     .push(value.record);
             }
-            let builds = self.build_groups(groups)?;
-            if !builds.is_empty() || !meta.sealed {
-                for build in builds {
-                    replace_pack_meta(&mut self.manifest, build.meta.clone());
-                }
-                if let Some(last) = scan.entries.last() {
-                    self.manifest.sealed_seq = self.manifest.sealed_seq.max(last.seq);
-                } else {
-                    self.manifest.sealed_seq = self
-                        .manifest
-                        .sealed_seq
-                        .max(meta.first_seq.saturating_sub(1));
-                }
-                if let Some(current) = self
-                    .manifest
-                    .journals
-                    .iter_mut()
-                    .find(|item| item.first_seq == meta.first_seq)
-                {
-                    current.sealed = true;
-                }
-                self.persist_changes()?;
-                self.reader.refresh_now()?;
-                File::open(&path)
-                    .and_then(|file| file.set_modified(SystemTime::now()))
-                    .map_err(|e| StoreError::io_at(&path, e))?;
+            sealed_seq = sealed_seq.max(
+                scan.entries
+                    .last()
+                    .map_or(meta.first_seq.saturating_sub(1), |entry| entry.seq),
+            );
+            sealed_files.push((meta.first_seq, path));
+        }
+        for build in self.build_groups(groups)? {
+            replace_pack_meta(&mut self.manifest, build.meta.clone());
+        }
+        self.manifest.sealed_seq = self.manifest.sealed_seq.max(sealed_seq);
+        for (first_seq, _) in &sealed_files {
+            if let Some(current) = self
+                .manifest
+                .journals
+                .iter_mut()
+                .find(|item| item.first_seq == *first_seq)
+            {
+                current.sealed = true;
             }
+        }
+        if !sealed_files.is_empty() {
+            self.persist_changes()?;
+        }
+        for (_, path) in sealed_files {
+            File::open(&path)
+                .and_then(|file| file.set_modified(SystemTime::now()))
+                .map_err(|e| StoreError::io_at(&path, e))?;
             metrics::counter!("kb_store_sealed_journals_total").increment(1);
         }
+        self.reader.refresh_now()?;
         self.collect_garbage()?;
         Ok(())
     }

@@ -229,3 +229,42 @@ fn arbitrary_order_import_is_bounded_and_idempotent() {
     );
     assert!(verify(&store).ok);
 }
+
+#[test]
+fn seal_combines_multiple_closed_journals() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = config(&temp);
+    config.journal_roll_bytes = 256;
+    let mut store = Store::open(config).unwrap();
+    for id in 0x10001..=0x1000c {
+        store
+            .append_batch(vec![frames(&[(id, 1, b"body")])])
+            .unwrap();
+    }
+    store.seal_now().unwrap();
+
+    let snapshot = store.reader().try_snapshot().unwrap();
+    let closed = snapshot
+        .manifest()
+        .journals
+        .iter()
+        .filter(|meta| meta.closed)
+        .count();
+    assert!(closed > 1);
+    assert!(
+        snapshot
+            .manifest()
+            .journals
+            .iter()
+            .filter(|meta| meta.closed)
+            .all(|meta| meta.sealed)
+    );
+    assert_eq!(store.high_seq(), 12);
+    for id in 0x10001..=0x1000c {
+        assert_eq!(
+            store.reader().get(id).unwrap().unwrap().body,
+            Bytes::from_static(b"body")
+        );
+    }
+    assert!(verify(&store).ok);
+}

@@ -79,7 +79,7 @@ struct HeadLocation {
     id: u32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 struct TailState {
     journal_index: Option<usize>,
     journal_scanned: u64,
@@ -112,10 +112,36 @@ impl Snapshot {
         fingerprint: Fingerprint,
         block_cache: Cache<BlockKey, Arc<super::Block>>,
         block_cache_misses: Arc<AtomicU64>,
+        previous: Option<&Snapshot>,
     ) -> Result<Arc<Self>, StoreError> {
+        let reuse = previous.is_some_and(|previous| {
+            previous.manifest.journals.len() <= manifest.journals.len()
+                && previous.manifest.events.len() <= manifest.events.len()
+                && previous
+                    .manifest
+                    .journals
+                    .iter()
+                    .zip(&manifest.journals)
+                    .all(|(old, new)| old.first_seq == new.first_seq)
+                && previous
+                    .manifest
+                    .events
+                    .iter()
+                    .zip(&manifest.events)
+                    .all(|(old, new)| old.first_seq == new.first_seq)
+        });
+        let previous = previous.filter(|_| reuse);
         let mut packs = HashMap::with_capacity(manifest.packs.len());
         for meta in &manifest.packs {
-            let handle = PackHandle::open(&paths.pack(meta.n, meta.generation))?;
+            let handle = if let Some(handle) = previous
+                .and_then(|previous| previous.packs.get(&meta.n))
+                .filter(|handle| {
+                    handle.pack_no() == meta.n && handle.generation() == meta.generation
+                }) {
+                handle.clone()
+            } else {
+                Arc::new(PackHandle::open(&paths.pack(meta.n, meta.generation))?)
+            };
             if handle.pack_no() != meta.n
                 || handle.generation() != meta.generation
                 || handle.file_len() != meta.size
@@ -125,46 +151,83 @@ impl Snapshot {
             {
                 return Err(StoreError::integrity(format!("pack {} generation {} does not match manifest", meta.n, meta.generation)));
             }
-            packs.insert(meta.n, Arc::new(handle));
+            packs.insert(meta.n, handle);
         }
 
         let mut journals = Vec::with_capacity(manifest.journals.len());
-        let mut head = HashMap::new();
-        let mut high_seq = manifest.high_seq;
-        let mut tail = TailState {
-            journal_index: None,
-            journal_scanned: FILE_HEADER_BYTES as u64,
-            journal_next_seq: 0,
-            event_index: None,
-            event_scanned: FILE_HEADER_BYTES as u64,
-            event_next_seq: 0,
+        let (mut head, mut high_seq, mut tail) = if let Some(previous) = previous {
+            let mut head = previous.head.read().clone();
+            head.retain(|_, location| location.seq > manifest.sealed_seq);
+            (
+                head,
+                previous.high_seq().max(manifest.high_seq),
+                *previous.tail.lock(),
+            )
+        } else {
+            (
+                HashMap::new(),
+                manifest.high_seq,
+                TailState {
+                    journal_index: None,
+                    journal_scanned: FILE_HEADER_BYTES as u64,
+                    journal_next_seq: 0,
+                    event_index: None,
+                    event_scanned: FILE_HEADER_BYTES as u64,
+                    event_next_seq: 0,
+                },
+            )
         };
         for (index, meta) in manifest.journals.iter().enumerate() {
             let path = paths.journal.join(format!("j-{:016x}.kjl", meta.first_seq));
             let file = File::open(&path).map_err(|e| StoreError::io_at(&path, e))?;
             let file_len = file.metadata().map_err(|e| StoreError::io_at(&path, e))?.len();
-            let scan = scan_journal_file(&file, &path, FILE_HEADER_BYTES as u64)?;
-            if scan.first_seq != meta.first_seq {
-                return Err(StoreError::integrity("journal header first_seq differs from manifest"));
-            }
-            if meta.closed && (scan.error.is_some() || scan.valid_len != file_len || file_len != meta.size) {
-                return Err(scan.error.unwrap_or_else(|| StoreError::integrity("closed journal has a short tail")));
+            let previous_meta = previous.and_then(|previous| previous.manifest.journals.get(index));
+            let same_file = previous_meta
+                .is_some_and(|old| old.first_seq == meta.first_seq && old.size == meta.size);
+            let skip_scan = same_file && (meta.closed || previous_meta == Some(meta));
+            let scan_start = if same_file && !meta.closed && tail.journal_index == Some(index) {
+                tail.journal_scanned
+            } else {
+                FILE_HEADER_BYTES as u64
+            };
+            let scan = if skip_scan {
+                None
+            } else {
+                Some(scan_journal_file(&file, &path, scan_start)?)
+            };
+            if let Some(scan) = &scan {
+                if scan.first_seq != meta.first_seq {
+                    return Err(StoreError::integrity("journal header first_seq differs from manifest"));
+                }
+                if meta.closed && (scan.error.is_some() || scan.valid_len != file_len || file_len != meta.size) {
+                    return Err(scan.error.clone().unwrap_or_else(|| StoreError::integrity("closed journal has a short tail")));
+                }
+                for entry in &scan.entries {
+                    high_seq = high_seq.max(entry.seq);
+                    if !meta.sealed && entry.seq > manifest.sealed_seq {
+                        insert_head(&mut head, index, entry);
+                    }
+                }
             }
             if !meta.closed && index + 1 != manifest.journals.len() {
                 return Err(StoreError::integrity("only the highest journal may be active"));
             }
-            for entry in &scan.entries {
-                high_seq = high_seq.max(entry.seq);
-                if !meta.sealed && entry.seq > manifest.sealed_seq {
-                    insert_head(&mut head, index, entry);
-                }
-            }
             if !meta.closed {
                 tail.journal_index = Some(index);
-                tail.journal_scanned = scan.valid_len;
-                tail.journal_next_seq = scan.entries.last().map_or(meta.first_seq, |entry| entry.seq + 1);
+                tail.journal_scanned = scan
+                    .as_ref()
+                    .map_or(tail.journal_scanned, |scan| scan.valid_len);
+                tail.journal_next_seq = scan
+                    .as_ref()
+                    .and_then(|scan| scan.entries.last())
+                    .map_or(tail.journal_next_seq.max(meta.first_seq), |entry| {
+                        entry.seq + 1
+                    });
             }
-            journals.push(Arc::new(JournalFile { meta: meta.clone(), path }));
+            journals.push(Arc::new(JournalFile {
+                meta: meta.clone(),
+                path,
+            }));
         }
 
         let mut events = Vec::with_capacity(manifest.events.len());
@@ -630,7 +693,14 @@ impl Reader {
             .weigher(|_, block: &Arc<super::Block>| block.weight().min(u32::MAX as u64) as u32)
             .build();
         let block_cache_misses = Arc::new(AtomicU64::new(0));
-        let snapshot = Snapshot::load(&paths, manifest, Fingerprint::from(&metadata), block_cache.clone(), block_cache_misses.clone())?;
+        let snapshot = Snapshot::load(
+            &paths,
+            manifest,
+            Fingerprint::from(&metadata),
+            block_cache.clone(),
+            block_cache_misses.clone(),
+            None,
+        )?;
         let now = Instant::now();
         Ok(Self {
             paths,
@@ -661,7 +731,14 @@ impl Reader {
             let current = self.current.load();
             if fingerprint != current.fingerprint {
                 let manifest = Manifest::load(&self.paths.root)?;
-                let snapshot = Snapshot::load(&self.paths, manifest, fingerprint, self.block_cache.clone(), self.block_cache_misses.clone())?;
+                let snapshot = Snapshot::load(
+                    &self.paths,
+                    manifest,
+                    fingerprint,
+                    self.block_cache.clone(),
+                    self.block_cache_misses.clone(),
+                    Some(current.as_ref()),
+                )?;
                 self.current.store(snapshot);
             }
         }
