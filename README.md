@@ -168,6 +168,8 @@ See the [API reference](docs/API.md) for parameters, response formats, paginatio
 
 The public edge also exposes host-replacement-compatible zKillboard, EVE-KILL, killmail.stream, and SocketKill routes. These include zKillboard modifiers/R2Z2/submissions, EVE-KILL killmail/history/feed APIs, killmail.stream full/fast long polling and RedisQ, and SocketKill REST plus Engine.IO HTTP polling. Actual WebSocket upgrades are optional; native `/v1` behavior is unchanged.
 
+The static [web portal](portal/index.html) at `/` includes the API explorer, live health cards, request workbench, killmail lookup, and SSE demo. It uses same-origin requests and needs no build step.
+
 See [Provider compatibility](docs/COMPATIBILITY.md) for the complete route inventory, examples, and locally available metadata versus nullable enrichment fields.
 
 ## Data lifecycle and consistency

@@ -8,6 +8,7 @@ Install the release binaries as `/usr/local/bin/kb-*`, copy `config/*.toml` to `
 
 - `deploy/nginx/main/nginx.conf` -> `/etc/nginx/nginx.conf`.
 - `deploy/nginx/killapi.conf` and `deploy/nginx/cloudflare-ips.conf` -> `/etc/nginx/conf.d/`.
+- `portal/` -> `/usr/share/killapi/portal/`; nginx serves its static files at `/` and `/assets/`.
 - `scripts/update-cloudflare-ips.sh` -> `/usr/local/bin/killapi-update-cloudflare-ips`.
 - `deploy/clickhouse/` -> `/etc/killapi/clickhouse/`.
 - `deploy/systemd/*` -> `/etc/systemd/system/`.

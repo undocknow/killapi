@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="killapi API documentation, live health, request workbench, and killmail stream demo.">
+  <title>killapi — API portal</title>
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="killapi home">
+      <span class="brand-mark" aria-hidden="true">&lt;/&gt;</span>
+      <span>killapi<span class="brand-tag">API PORTAL</span></span>
+    </a>
+    <nav class="primary-nav" aria-label="Primary navigation">
+      <a href="#docs">API docs</a>
+      <a href="#demo">Demo</a>
+      <a href="#stream">Live feed</a>
+      <a href="https://github.com/undocknow/killapi" target="_blank" rel="noreferrer">GitHub</a>
+    </nav>
+    <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme">Theme</button>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow">EVE ONLINE / KILLMAIL INFRASTRUCTURE</p>
+        <h1 id="hero-title">Every loss.<br><span>One API.</span></h1>
+        <p class="hero-description">A durable killmail archive with raw records, indexed search, real-time feeds, and provider-compatible APIs. Inspect the data, test a request, and watch the stream live.</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="#demo">Open demo</a>
+          <a class="button button-secondary" href="#docs">Read API docs</a>
+        </div>
+        <p class="hero-note"><span class="status-dot status-dot-live" aria-hidden="true"></span> Raw store first. Derived views stay rebuildable.</p>
+      </div>
+      <div class="hero-visual" aria-label="Killmail data flow illustration" role="img">
+        <div class="orbit orbit-one"></div>
+        <div class="orbit orbit-two"></div>
+        <div class="orbit orbit-three"></div>
+        <div class="orbit-core"><span>ESI</span><strong>killmail</strong></div>
+        <div class="signal signal-one"></div>
+        <div class="signal signal-two"></div>
+        <div class="signal signal-three"></div>
+        <div class="signal-label signal-label-one">STORE</div>
+        <div class="signal-label signal-label-two">SEARCH</div>
+        <div class="signal-label signal-label-three">STREAM</div>
+      </div>
+    </section>
+
+    <section class="health-section" aria-labelledby="health-title">
+      <div class="health-heading">
+        <div class="health-title"><span class="status-dot" id="service-dot" aria-hidden="true"></span><h2 id="health-title">Service health</h2><span id="service-status">Checking…</span></div>
+        <button class="text-button" id="refresh-health" type="button">Refresh <span id="refresh-time"></span></button>
+      </div>
+      <div class="health-grid">
+        <div class="health-card"><span class="health-label">Raw records</span><strong id="raw-records">—</strong><span class="health-detail" id="raw-lag">Store unavailable</span></div>
+        <div class="health-card"><span class="health-label">Search index</span><strong id="search-docs">—</strong><span class="health-detail" id="search-lag">Index unavailable</span></div>
+        <div class="health-card"><span class="health-label">Event head</span><strong id="event-head">—</strong><span class="health-detail">Store sequence</span></div>
+        <div class="health-card"><span class="health-label">Feed clients</span><strong id="feed-clients">—</strong><span class="health-detail">Connected SSE</span></div>
+      </div>
+    </section>
+
+    <section class="docs-section" id="docs" aria-labelledby="docs-title">
+      <div class="section-heading">
+        <p class="eyebrow">REFERENCE</p>
+        <h2 id="docs-title">API documentation</h2>
+        <p>Choose an endpoint to see its contract, parameters, authentication, and a runnable example.</p>
+      </div>
+      <div class="docs-layout">
+        <aside class="endpoint-panel" aria-label="Endpoint explorer">
+          <div class="provider-tabs" role="tablist" aria-label="API provider">
+            <button class="provider-tab is-active" type="button" role="tab" aria-selected="true" data-provider="native">Native</button>
+            <button class="provider-tab" type="button" role="tab" aria-selected="false" data-provider="zkill">zKillboard</button>
+            <button class="provider-tab" type="button" role="tab" aria-selected="false" data-provider="evekill">EVE-KILL</button>
+            <button class="provider-tab" type="button" role="tab" aria-selected="false" data-provider="stream">Streams</button>
+            <button class="provider-tab" type="button" role="tab" aria-selected="false" data-provider="socket">SocketKill</button>
+          </div>
+          <label class="field-label" for="endpoint-filter">Filter endpoints</label>
+          <input class="text-input" id="endpoint-filter" type="search" placeholder="Search path or description" autocomplete="off">
+          <div class="endpoint-list" id="endpoint-list" role="listbox" aria-label="Endpoints"></div>
+        </aside>
+        <article class="endpoint-detail" aria-live="polite">
+          <div class="endpoint-topline"><span class="method-badge" id="endpoint-method">GET</span><code id="endpoint-path">/v1/killmails/{id}</code></div>
+          <h3 id="endpoint-title">Raw killmail</h3>
+          <p id="endpoint-description">Retrieve the original ESI killmail body.</p>
+          <div class="endpoint-actions"><button class="button button-small button-primary" id="try-endpoint" type="button">Try it</button><button class="button button-small button-secondary" id="copy-curl" type="button">Copy curl</button></div>
+          <dl class="endpoint-meta"><div><dt>Authentication</dt><dd id="endpoint-auth">None</dd></div><div><dt>Response</dt><dd id="endpoint-response">Original ESI JSON</dd></div></dl>
+          <div class="endpoint-parameters" id="endpoint-parameters"></div>
+          <div class="code-heading"><span>Example request</span><button class="text-button" id="copy-curl-secondary" type="button">Copy</button></div>
+          <pre class="code-block" id="curl-example"></pre>
+        </article>
+      </div>
+    </section>
+
+    <section class="demo-section" id="demo" aria-labelledby="demo-title">
+      <div class="section-heading">
+        <p class="eyebrow">WORKBENCH</p>
+        <h2 id="demo-title">Demo workbench</h2>
+        <p>Send a real request to your instance. Responses stay in the browser; no portal backend is required.</p>
+      </div>
+      <div class="demo-grid">
+        <div class="request-panel">
+          <form id="request-form">
+            <label class="field-label" for="base-url">Base URL</label>
+            <input class="text-input" id="base-url" type="url" required autocomplete="url">
+            <div class="method-path">
+              <label class="field-label" for="request-method">Method<select class="text-input" id="request-method"><option>GET</option><option>POST</option><option>DELETE</option><option>HEAD</option></select></label>
+              <label class="field-label" for="request-path">Path<input class="text-input" id="request-path" value="/v1/killmails/1001" required></label>
+            </div>
+            <label class="field-label" for="auth-token">Bearer token <span class="optional">(optional)</span></label>
+            <input class="text-input" id="auth-token" type="password" autocomplete="off" placeholder="kb_…">
+            <label class="field-label" for="request-body">JSON body <span class="optional">(POST)</span></label>
+            <textarea class="text-input code-input" id="request-body" rows="4" placeholder='{"ids":[1001]}' spellcheck="false"></textarea>
+            <button class="button button-primary" id="send-request" type="submit">Send request</button>
+          </form>
+          <div class="sample-requests">
+            <span class="field-label">Try an example</span>
+            <button class="sample-button" type="button" data-method="GET" data-path="/api/killmails/1001/esi">EVE-KILL ESI</button>
+            <button class="sample-button" type="button" data-method="GET" data-path="/api/killID/1001/">zKillboard kill</button>
+            <button class="sample-button" type="button" data-method="POST" data-path="/api/killmails/search" data-body='{"from":"2026-12-09","to":"2026-12-11","limit":10}'>Bulk search</button>
+            <button class="sample-button" type="button" data-method="GET" data-path="/api/search?system=30000142&window=1h">SocketKill search</button>
+          </div>
+          <div class="history-block"><h3>Recent requests</h3><div class="history-list" id="history-list"></div></div>
+        </div>
+        <div class="response-panel">
+          <div class="response-meta"><span id="response-status">No request sent</span><span id="response-time"></span></div>
+          <div class="response-headers" id="response-headers"></div>
+          <pre class="code-block response-body" id="response-body">Choose an endpoint or send a request.</pre>
+        </div>
+      </div>
+      <div class="lookup-panel">
+        <div><h3>Look up a killmail</h3><p>Read the zKillboard-compatible envelope with its derived metadata.</p></div>
+        <form class="lookup-form" id="lookup-form">
+          <label class="field-label" for="lookup-id">Killmail ID<input class="text-input" id="lookup-id" inputmode="numeric" value="1001" required></label>
+          <label class="field-label" for="lookup-hash">Hash <span class="optional">(optional)</span><input class="text-input" id="lookup-hash" placeholder="40 hex characters"></label>
+          <button class="button button-secondary" type="submit">Look up</button>
+        </form>
+        <div class="lookup-result" id="lookup-result"></div>
+      </div>
+    </section>
+
+    <section class="stream-section" id="stream" aria-labelledby="stream-title">
+      <div class="section-heading">
+        <p class="eyebrow">LIVE</p>
+        <h2 id="stream-title">Killmail stream</h2>
+        <p>Connect to EVE-KILL’s SSE feed. The browser resumes with the last event ID when reconnecting.</p>
+      </div>
+      <div class="stream-controls">
+        <label class="field-label" for="stream-topics">Topics <input class="text-input" id="stream-topics" value="all" placeholder="all, solo, highsec"></label>
+        <button class="button button-primary" id="stream-connect" type="button">Connect</button>
+        <button class="button button-secondary" id="stream-disconnect" type="button" disabled>Disconnect</button>
+        <button class="button button-quiet" id="stream-clear" type="button">Clear</button>
+        <span class="stream-status" id="stream-status" role="status">Disconnected</span>
+      </div>
+      <div class="stream-grid">
+        <div class="event-list" id="stream-events" aria-live="polite"></div>
+        <aside class="stream-note"><h3>Resume without gaps</h3><p>Each frame carries a store sequence. Keep it in `Last-Event-ID` when reconnecting; the feed replays from that sequence.</p><code>lastEventId=&lt;sequence&gt;</code><p>Events are capped at 30 in this browser view. Nothing is written to your instance.</p></aside>
+      </div>
+    </section>
+
+    <section class="reference-grid" aria-label="API essentials">
+      <article class="reference-card"><h3>API basics</h3><p>Native reads are unauthenticated. Search supports cursor pagination, and raw bodies retain their original ESI format.</p><code>GET /v1/killmails/{id}</code></article>
+      <article class="reference-card"><h3>Submit a killmail</h3><p>Create an API key, then submit an ID/hash pair. Poll its status until the body reaches the store.</p><code>POST /v1/submissions</code></article>
+      <article class="reference-card"><h3>Errors and limits</h3><p>REST errors use <code>error</code> and <code>message</code>. Retry with <code>Retry-After</code> on 429 and 503 responses.</p><code>{"error":"rate_limited","message":"…"}</code></article>
+    </section>
+  </main>
+
+  <footer class="footer"><span>killapi / API portal</span><span>Static assets · No build step · No tracking</span></footer>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/assets/docs.js"></script>
+  <script src="/assets/app.js"></script>
+</body>
+</html>
