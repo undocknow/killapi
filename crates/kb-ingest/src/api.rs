@@ -479,7 +479,7 @@ async fn queue_stats(State(ingest): State<Arc<Ingest>>) -> Result<Response, ApiE
     let lanes = ingest.db.lane_stats(now).await.map_err(database_error)?;
     let pending = lanes.iter().map(|lane| lane.depth).sum::<u64>();
     let budget = ingest.budget.snapshot(now);
-    Ok(Json(json!({
+    let mut response = Json(json!({
         "pending": pending,
         "max_pending": ingest.config.limits.max_pending,
         "lanes": lanes,
@@ -489,7 +489,12 @@ async fn queue_stats(State(ingest): State<Arc<Ingest>>) -> Result<Response, ApiE
             "peer": {"remaining": budget.peer.remaining, "capacity": budget.peer.capacity},
         }
     }))
-    .into_response())
+    .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        CacheControl::public(5).header_value(),
+    );
+    Ok(response)
 }
 
 fn database_error(error: sqlx::Error) -> ApiError {

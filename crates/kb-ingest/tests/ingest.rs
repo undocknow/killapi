@@ -950,6 +950,10 @@ async fn public_queue_and_internal_ip_quota_bypass() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "public, max-age=5"
+    );
     let status = json_response(response).await;
     assert_eq!(status["pending"], 3);
     assert_eq!(status["max_pending"], 100);
