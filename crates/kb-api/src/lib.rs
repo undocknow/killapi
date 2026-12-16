@@ -6,7 +6,7 @@ pub use config::Config;
 
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::CorsLayer;
 
 const HASH_HEADER: HeaderName = HeaderName::from_static("x-killmail-hash");
 const FORMAT_HEADER: HeaderName = HeaderName::from_static("x-killmail-format");
@@ -58,7 +58,10 @@ pub fn open_store(config: &Config) -> Result<Arc<dyn StoreView>, StoreError> {
             .ok()
             .filter(|token| !token.is_empty())
             .map(Arc::from);
-        Ok(Arc::new(RemoteStore::with_token(&config.store_view, token)?))
+        Ok(Arc::new(RemoteStore::with_token(
+            &config.store_view,
+            token,
+        )?))
     }
 }
 
@@ -91,8 +94,14 @@ fn router_with_dump_state(
 ) -> Router {
     let public_gets = Router::new()
         .route("/v1/killmails/{id}", get(killmail).options(cors_preflight))
-        .route("/v1/killmails/{id}/hash", get(killmail_hash).options(cors_preflight))
-        .route("/v1/killmails/{id}/{hash}", get(killmail_with_hash).options(cors_preflight))
+        .route(
+            "/v1/killmails/{id}/hash",
+            get(killmail_hash).options(cors_preflight),
+        )
+        .route(
+            "/v1/killmails/{id}/{hash}",
+            get(killmail_with_hash).options(cors_preflight),
+        )
         .route("/v1/status", get(public_status).options(cors_preflight))
         .route(
             "/v1/dump/manifest.json",
@@ -102,12 +111,7 @@ fn router_with_dump_state(
             "/v1/dump/ids/{filename}",
             get(dump::shard).options(cors_preflight),
         )
-        .route_layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods([Method::GET, Method::HEAD])
-                .allow_headers([header::IF_NONE_MATCH]),
-        );
+        .route_layer(CorsLayer::permissive());
     Router::new()
         .route("/v1/killmails/batch", post(batch))
         .merge(public_gets)
@@ -119,6 +123,7 @@ fn router_with_dump_state(
                 "method not allowed",
             )
         })
+        .layer(CorsLayer::permissive())
         .with_state(AppState {
             store,
             max_batch_ids,
@@ -140,11 +145,7 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
         shutdown_signal(),
     ));
     let dump = dump::DumpState::new(config.dump_dir, config.dump_gen_concurrency);
-    let app = router_with_dump_state(
-        store.clone(),
-        config.max_batch_ids,
-        dump.clone(),
-    );
+    let app = router_with_dump_state(store.clone(), config.max_batch_ids, dump.clone());
     let sweep_task = tokio::spawn(dump::sweep(dump, store));
     let serving = serve_all(&config.listen, app, shutdown_signal()).await;
     sweep_task.abort();
@@ -167,7 +168,8 @@ async fn killmail_with_hash(
     Path((id, hash)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let expected = Hash20::from_hex(&hash).map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let expected =
+        Hash20::from_hex(&hash).map_err(|error| ApiError::bad_request(error.to_string()))?;
     lookup_response(&state, &id, Some(expected), false, &headers).await
 }
 
@@ -251,19 +253,20 @@ fn record_response(
         header::ETAG,
         HeaderValue::from_str(&etag).expect("hex ETag is a valid header"),
     );
-    headers.insert(header::CACHE_CONTROL, CacheControl::immutable().header_value());
+    headers.insert(
+        header::CACHE_CONTROL,
+        CacheControl::immutable().header_value(),
+    );
     Ok(response)
 }
 
 fn parse_id(value: &str) -> Result<KillId, ApiError> {
-    value
-        .parse::<KillId>()
-        .map_err(|error| {
-            if error == IdError::OutOfRange {
-                metrics::counter!("kb_id_out_of_range_total").increment(1);
-            }
-            ApiError::bad_request(error.to_string())
-        })
+    value.parse::<KillId>().map_err(|error| {
+        if error == IdError::OutOfRange {
+            metrics::counter!("kb_id_out_of_range_total").increment(1);
+        }
+        ApiError::bad_request(error.to_string())
+    })
 }
 
 fn killmail_not_found() -> ApiError {
@@ -276,9 +279,9 @@ fn api_store_error(error: StoreError) -> ApiError {
             ApiError::unavailable("store I/O queue is unavailable", retry_after)
         }
         StoreError::PoolStopped => ApiError::unavailable("store I/O pool stopped", 1),
-        StoreError::Remote { status: 0 | 503, .. } => {
-            ApiError::unavailable(error.to_string(), 1)
-        }
+        StoreError::Remote {
+            status: 0 | 503, ..
+        } => ApiError::unavailable(error.to_string(), 1),
         StoreError::Io { .. } => ApiError::unavailable(error.to_string(), 1),
         _ => ApiError::internal(error.to_string()),
     }

@@ -164,6 +164,8 @@ Main public surfaces:
 
 See the [API reference](docs/API.md) for parameters, response formats, pagination, filters, caching, and examples.
 
+Public read, submission, stream, and provider routes use permissive CORS for browser clients. SSO routes mirror the request origin and allow credentials.
+
 ## Provider-compatible APIs
 
 The public edge also exposes host-replacement-compatible zKillboard, EVE-KILL, killmail.stream, and SocketKill routes. These include zKillboard modifiers/R2Z2/submissions, EVE-KILL killmail/history/feed APIs, killmail.stream full/fast long polling and RedisQ, and SocketKill REST plus Engine.IO HTTP polling. Actual WebSocket upgrades are optional; native `/v1` behavior is unchanged.

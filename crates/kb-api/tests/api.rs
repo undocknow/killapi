@@ -45,10 +45,7 @@ impl Fixture {
     }
 }
 
-fn append_many(
-    store: &mut Store,
-    records: impl IntoIterator<Item = (u32, u8, Bytes)>,
-) {
+fn append_many(store: &mut Store, records: impl IntoIterator<Item = (u32, u8, Bytes)>) {
     let frames = records
         .into_iter()
         .map(|(id, tag, body)| ParsedFrame {
@@ -119,7 +116,7 @@ async fn get_hash_conditional_head_cors_and_error_matrix() {
             .header(header::IF_NONE_MATCH, format!("\"{hash}\""))
             .body(Body::empty())
             .unwrap(),
-        )
+    )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(response.headers()[header::ETAG], format!("\"{hash}\""));
@@ -133,11 +130,18 @@ async fn get_hash_conditional_head_cors_and_error_matrix() {
     let wrong = Hash20([0xac; 20]).to_hex();
     let response = call(&app, request("GET", &format!("/v1/killmails/{id}/{wrong}"))).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "public, max-age=15");
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "public, max-age=15"
+    );
     let error: Value = serde_json::from_slice(&body(response).await).unwrap();
     assert_eq!(error["error"], "not_found");
 
-    let response = call(&app, request("GET", &format!("/v1/killmails/{id}/not-a-hash"))).await;
+    let response = call(
+        &app,
+        request("GET", &format!("/v1/killmails/{id}/not-a-hash")),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let error: Value = serde_json::from_slice(&body(response).await).unwrap();
     assert_eq!(error["error"], "bad_request");
@@ -177,7 +181,10 @@ async fn get_hash_conditional_head_cors_and_error_matrix() {
 
     let response = call(&app, request("GET", "/v1/killmails/999")).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "public, max-age=15");
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "public, max-age=15"
+    );
     let error: Value = serde_json::from_slice(&body(response).await).unwrap();
     assert_eq!(error["error"], "not_found");
 
@@ -210,10 +217,12 @@ async fn get_hash_conditional_head_cors_and_error_matrix() {
         "{:?}",
         response.headers()
     );
-    assert!(response.headers()[header::ACCESS_CONTROL_ALLOW_METHODS]
-        .to_str()
-        .unwrap()
-        .contains("GET"));
+    assert!(
+        response.headers()[header::ACCESS_CONTROL_ALLOW_METHODS]
+            .to_str()
+            .unwrap()
+            .contains("*")
+    );
 }
 
 #[tokio::test]
@@ -223,7 +232,10 @@ async fn status_reports_store_metadata_and_sealing_progress() {
 
     let response = call(&app, request("GET", "/v1/status")).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "public, max-age=5");
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "public, max-age=5"
+    );
     let empty: Value = serde_json::from_slice(&body(response).await).unwrap();
     assert_eq!(empty["records"], 0);
     assert_eq!(empty["max_id"], 0);
@@ -240,7 +252,13 @@ async fn status_reports_store_metadata_and_sealing_progress() {
         [(id, 7, Bytes::from_static(br#"{"killmail_id":131138}"#))],
     );
     let expected = fixture.store.reader().get(id).unwrap().unwrap();
-    let manifest = fixture.store.reader().try_snapshot().unwrap().manifest().clone();
+    let manifest = fixture
+        .store
+        .reader()
+        .try_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
     let response = call(&app, request("GET", "/v1/status")).await;
     let status: Value = serde_json::from_slice(&body(response).await).unwrap();
     assert_eq!(status["store_id"], manifest.store_id);
@@ -292,14 +310,22 @@ async fn batch_of_500_ids_spans_three_packs_and_loads_each_block_once() {
             .uri("/v1/killmails/batch")
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ORIGIN, "https://client.example")
-            .body(Body::from(serde_json::to_vec(&json!({"ids": ids})).unwrap()))
+            .body(Body::from(
+                serde_json::to_vec(&json!({"ids": ids})).unwrap(),
+            ))
             .unwrap(),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/x-ndjson");
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "application/x-ndjson"
+    );
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    assert!(response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+    assert_eq!(
+        response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+        Some(&HeaderValue::from_static("*"))
+    );
     let bytes = body(response).await;
     assert!(bytes.ends_with(b"\n"));
     let text = std::str::from_utf8(&bytes).unwrap();
@@ -326,8 +352,16 @@ async fn batch_of_500_ids_spans_three_packs_and_loads_each_block_once() {
 async fn batch_preserves_raw_json_and_base64_encodes_edge_bodies() {
     let mut fixture = Fixture::new();
     let bodies = vec![
-        (0x40001, 1, Bytes::from_static(br#"{"killmail_id":262145,"n":5.0}"#)),
-        (0x40002, 2, Bytes::from_static(b"{\n\"killmail_id\":262146}")),
+        (
+            0x40001,
+            1,
+            Bytes::from_static(br#"{"killmail_id":262145,"n":5.0}"#),
+        ),
+        (
+            0x40002,
+            2,
+            Bytes::from_static(b"{\n\"killmail_id\":262146}"),
+        ),
         (0x40003, 3, Bytes::from_static(b"not-json")),
         (0x40004, 4, Bytes::from_static(b"[1, 2, 3]")),
         (0x40005, 5, Bytes::from_static(br#"{"s":"\n"}"#)),
@@ -335,7 +369,12 @@ async fn batch_preserves_raw_json_and_base64_encodes_edge_bodies() {
         (0x40007, 7, Bytes::from_static(b"{\"x\":1}\n")),
         (0x40008, 8, Bytes::from_static(&[0xff, 0x00, 0x0a])),
     ];
-    append_many(&mut fixture.store, bodies.iter().map(|(id, tag, body)| (*id, *tag, body.clone())));
+    append_many(
+        &mut fixture.store,
+        bodies
+            .iter()
+            .map(|(id, tag, body)| (*id, *tag, body.clone())),
+    );
     let app = fixture.app();
     let mut requested = bodies.iter().map(|entry| entry.0).collect::<Vec<_>>();
     requested.reverse();
@@ -348,7 +387,9 @@ async fn batch_preserves_raw_json_and_base64_encodes_edge_bodies() {
             .method("POST")
             .uri("/v1/killmails/batch")
             .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(serde_json::to_vec(&json!({"ids": requested})).unwrap()))
+            .body(Body::from(
+                serde_json::to_vec(&json!({"ids": requested})).unwrap(),
+            ))
             .unwrap(),
     )
     .await;
@@ -356,7 +397,11 @@ async fn batch_preserves_raw_json_and_base64_encodes_edge_bodies() {
     let bytes = body(response).await;
     let text = std::str::from_utf8(&bytes).unwrap();
     let lines = text.lines().collect::<Vec<_>>();
-    assert_eq!(lines.len(), bodies.len(), "missing ids are omitted and duplicates coalesce");
+    assert_eq!(
+        lines.len(),
+        bodies.len(),
+        "missing ids are omitted and duplicates coalesce"
+    );
     for ((id, _, expected), line) in bodies.iter().zip(lines) {
         let value: Value = serde_json::from_str(line).unwrap();
         assert_eq!(value["killmail_id"], *id);
@@ -448,11 +493,7 @@ async fn full_bounded_io_queue_returns_json_503_with_retry_after() {
 
     // A fresh reader makes the GET a guaranteed cache miss and therefore an I/O-pool job.
     let reader = Arc::new(
-        Reader::open(
-            &fixture.store.reader().paths().root,
-            ReaderOpts::default(),
-        )
-        .unwrap(),
+        Reader::open(&fixture.store.reader().paths().root, ReaderOpts::default()).unwrap(),
     );
     let pool = Arc::new(IoPool::new(1, 1).unwrap());
     let local = Arc::new(LocalStore::new(reader, pool.clone()));

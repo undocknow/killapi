@@ -853,10 +853,12 @@ curl -fsS -X OPTIONS -H 'Origin: https://killboard.pages.dev' \
     -D "$ROOT/cors-search.headers" "$A_URL/api/killmails/search" -o "$ROOT/cors-search.txt"
 tr -d '\r' <"$ROOT/cors-search.headers" | grep -qi '^access-control-allow-origin: \*$' || \
     die "bulk search preflight is missing CORS origin"
-tr -d '\r' <"$ROOT/cors-search.headers" | grep -qi '^access-control-allow-methods: .*POST' || \
+tr -d '\r' <"$ROOT/cors-search.headers" | grep -Eq '^access-control-allow-methods: (\*|.*POST)' || \
     die "bulk search preflight is missing POST"
-tr -d '\r' <"$ROOT/cors-search.headers" | grep -qi '^access-control-allow-headers: .*content-type' || \
+tr -d '\r' <"$ROOT/cors-search.headers" | grep -Eq '^access-control-allow-headers: (\*|.*content-type)' || \
     die "bulk search preflight is missing content-type"
+tr -d '\r' <"$ROOT/cors-list.headers" | grep -qix 'access-control-expose-headers: \*' || \
+    die "EVE-KILL list is not exposing all headers"
 curl -fsS -H 'Origin: https://killboard.pages.dev' -D "$ROOT/compat-zkill.headers" \
     "$A_URL/api/killID/$SUBMIT_ID/" -o "$ROOT/compat-zkill.json"
 tr -d '\r' <"$ROOT/compat-zkill.headers" | grep -qix 'access-control-allow-origin: \*' || \
@@ -864,6 +866,19 @@ tr -d '\r' <"$ROOT/compat-zkill.headers" | grep -qix 'access-control-allow-origi
 jq -e --argjson id "$SUBMIT_ID" --arg hash "$(cat "$ROOT/control/$SUBMIT_ID.hash")" \
     'length == 1 and .[0].killmail_id == $id and .[0].zkb.hash == $hash' "$ROOT/compat-zkill.json" >/dev/null || \
     die "zKillboard compatibility response differs"
+# Check permissive preflight behavior across each public service.
+for path in /v1/killmails/batch /graphql /v1/submissions /socket.io/ /auth/me; do
+    curl -fsS -X OPTIONS -H 'Origin: https://killboard.pages.dev' \
+        -H 'Access-Control-Request-Method: PATCH' \
+        -H 'Access-Control-Request-Headers: x-killboard-test,x-custom' \
+        -D "$ROOT/cors-service.headers" "$A_URL$path" -o "$ROOT/cors-service.txt"
+    tr -d '\r' <"$ROOT/cors-service.headers" | grep -qi '^access-control-allow-origin: ' || \
+        die "missing CORS origin for $path"
+    tr -d '\r' <"$ROOT/cors-service.headers" | grep -Eq '^access-control-allow-methods: (\*|.*PATCH)' || \
+        die "missing custom CORS method for $path"
+    tr -d '\r' <"$ROOT/cors-service.headers" | grep -Eq '^access-control-allow-headers: (\*|.*x-killboard-test)' || \
+        die "missing custom CORS headers for $path"
+done
 curl -fsS "$A_URL/api/killmails/$SUBMIT_ID/esi" -o "$ROOT/compat-eve-esi.json"
 jq -e --argjson id "$SUBMIT_ID" --arg hash "$(cat "$ROOT/control/$SUBMIT_ID.hash")" \
     '.killmail_id == $id and .killmail_hash == $hash' "$ROOT/compat-eve-esi.json" >/dev/null || \

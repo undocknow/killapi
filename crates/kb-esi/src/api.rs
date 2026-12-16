@@ -28,6 +28,17 @@ pub fn router(service: Arc<Esi>) -> Router {
             "/auth/authorizations/{kind}/{entity_id}",
             delete(remove_authorization),
         )
+        .layer(
+            tower_http::cors::CorsLayer::very_permissive().expose_headers([
+                header::CONTENT_TYPE,
+                header::CACHE_CONTROL,
+                header::SET_COOKIE,
+                header::LOCATION,
+                header::LINK,
+                header::RETRY_AFTER,
+                header::ETAG,
+            ]),
+        )
         .with_state(service)
 }
 

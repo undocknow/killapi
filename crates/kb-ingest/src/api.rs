@@ -30,6 +30,7 @@ pub fn public_router(ingest: Arc<Ingest>) -> Router {
                 "method not allowed",
             )
         })
+        .layer(tower_http::cors::CorsLayer::permissive())
         .with_state(ingest)
 }
 

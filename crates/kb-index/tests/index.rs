@@ -525,9 +525,18 @@ async fn compatibility_cors_covers_lists_and_preflight() {
             "*",
             "{path}"
         );
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-expose-headers")
+                .unwrap(),
+            "*",
+            "{path}"
+        );
     }
 
     let preflight = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("OPTIONS")
@@ -548,22 +557,55 @@ async fn compatibility_cors_covers_lists_and_preflight() {
             .unwrap(),
         "*"
     );
-    assert!(
+    assert_eq!(
         preflight
             .headers()
             .get("access-control-allow-methods")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("POST")
+            .unwrap(),
+        "*"
     );
-    assert!(
+    assert_eq!(
         preflight
             .headers()
             .get("access-control-allow-headers")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("content-type")
+            .unwrap(),
+        "*"
+    );
+
+    let custom = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/api/killmails/search")
+                .header("Origin", "https://another.example")
+                .header("Access-Control-Request-Method", "PATCH")
+                .header(
+                    "Access-Control-Request-Headers",
+                    "x-killboard-test,x-custom",
+                )
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(custom.status().is_success());
+    assert_eq!(
+        custom.headers().get("access-control-allow-origin").unwrap(),
+        "*"
+    );
+    assert_eq!(
+        custom
+            .headers()
+            .get("access-control-allow-methods")
+            .unwrap(),
+        "*"
+    );
+    assert_eq!(
+        custom
+            .headers()
+            .get("access-control-allow-headers")
+            .unwrap(),
+        "*"
     );
 }

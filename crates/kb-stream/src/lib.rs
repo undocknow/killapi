@@ -11,7 +11,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -44,7 +44,7 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, interval_at, sleep},
 };
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::CorsLayer;
 
 const HEARTBEAT: Bytes = Bytes::from_static(b": hb\n\n");
 const RETRY: Bytes = Bytes::from_static(b"retry: 3000\n\n");
@@ -1373,31 +1373,17 @@ pub fn router(service: StreamService) -> Router {
             "/v1/feed/batches/{start}",
             get(feed_batches).options(cors_preflight),
         )
-        .route_layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods([Method::GET, Method::HEAD])
-                .allow_headers([header::HeaderName::from_static("last-event-id")]),
-        );
+        .route_layer(CorsLayer::permissive());
     let compatibility = Router::new()
         .merge(archives::routes())
         .merge(killmail_stream::routes())
         .merge(socketkill::routes())
-        .route_layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods([Method::GET, Method::HEAD, Method::POST, Method::OPTIONS])
-                .allow_headers([
-                    header::CONTENT_TYPE,
-                    header::ACCEPT,
-                    header::AUTHORIZATION,
-                    header::HeaderName::from_static("last-event-id"),
-                ]),
-        );
+        .route_layer(CorsLayer::permissive());
     Router::new()
         .merge(public)
         .merge(compatibility)
         .fallback(|| async { ApiError::not_found("route not found") })
+        .layer(CorsLayer::permissive())
         .with_state(service)
 }
 

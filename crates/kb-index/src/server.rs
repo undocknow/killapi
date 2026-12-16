@@ -7,7 +7,7 @@ use axum::{
     Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::Response,
     routing::{get, options},
 };
@@ -18,7 +18,7 @@ use kb_core::{
     store::StoreView,
 };
 use std::sync::Arc;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::CorsLayer;
 
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -29,24 +29,7 @@ pub(crate) struct AppState {
 }
 
 fn compatibility_cors() -> CorsLayer {
-    CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods([Method::GET, Method::HEAD, Method::POST, Method::OPTIONS])
-        .allow_headers([
-            header::CONTENT_TYPE,
-            header::ACCEPT,
-            header::AUTHORIZATION,
-            header::HeaderName::from_static("last-event-id"),
-        ])
-        .expose_headers([
-            header::CONTENT_TYPE,
-            header::CONTENT_LENGTH,
-            header::ETAG,
-            header::LINK,
-            header::RETRY_AFTER,
-            header::HeaderName::from_static("x-killmail-hash"),
-            header::HeaderName::from_static("x-killmail-format"),
-        ])
+    CorsLayer::permissive()
 }
 
 pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
@@ -81,11 +64,7 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
             "/v1/regions/{id}/killmails",
             get(region).options(cors_preflight),
         )
-        .route_layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods([Method::GET, Method::HEAD]),
-        );
+        .route_layer(CorsLayer::permissive());
     let api_options = Router::new()
         .route("/api", options(cors_preflight))
         .route("/api/{*modifiers}", options(cors_preflight));

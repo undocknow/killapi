@@ -7,7 +7,7 @@ use axum::{
     Router,
     body::Body,
     extract::{Path, RawQuery, State},
-    http::{Method, StatusCode, header},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -22,7 +22,7 @@ use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::CorsLayer;
 
 const PAGE_SIZE: usize = 200;
 const WITHHOLD_SECONDS: u32 = 300;
@@ -47,11 +47,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/history/raw/{date}/", get(history_raw))
         .route("/cache/bypass/healthcheck", get(health))
         .route("/cache/bypass/healthcheck/", get(health))
-        .layer(CorsLayer::new().allow_origin(Any).allow_methods([
-            Method::GET,
-            Method::HEAD,
-            Method::OPTIONS,
-        ]))
+        .layer(CorsLayer::permissive())
 }
 
 async fn search_root(State(state): State<AppState>, query: RawQuery) -> Result<Response, ApiError> {
