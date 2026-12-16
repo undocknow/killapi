@@ -1,10 +1,15 @@
 use crate::net::{atomic_write, body_bytes, client, ensure_success, get_with_retry};
 use anyhow::{Context, Result, bail};
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use kb_core::{
+    http::Client,
     ids::Hash20,
     store::{MAX_BODY_BYTES, Record, encode_append_frame},
+};
+use kb_store::{
+    AppendResult,
+    engine::{MAX_APPEND_BYTES, MAX_APPEND_FRAMES},
 };
 use reqwest::{StatusCode, header};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -22,6 +27,7 @@ use tokio_util::io::{StreamReader, SyncIoBridge};
 pub const EVEREF_FMT: &str = "esi-killmail;;everef";
 const TOTALS_LIMIT: usize = 4 * 1024 * 1024;
 const FRAME_QUEUE: usize = 16;
+const APPEND_RESPONSE_LIMIT: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct DayState {
@@ -51,6 +57,120 @@ pub struct BackfillOptions {
     pub concurrency: usize,
     pub state: PathBuf,
     pub user_agent: String,
+    pub store_url: Option<String>,
+    pub internal_token_env: String,
+}
+
+#[derive(Deserialize)]
+struct AppendResponse {
+    results: Vec<AppendResult>,
+}
+
+enum FrameWriter {
+    Stdout(std::io::BufWriter<std::io::Stdout>),
+    Store {
+        client: Client,
+        user_agent: String,
+        batch: BytesMut,
+        frames: usize,
+    },
+}
+
+impl FrameWriter {
+    fn stdout() -> Self {
+        Self::Stdout(std::io::BufWriter::new(std::io::stdout()))
+    }
+
+    fn store(client: Client, user_agent: String) -> Self {
+        Self::Store {
+            client,
+            user_agent,
+            batch: BytesMut::new(),
+            frames: 0,
+        }
+    }
+
+    async fn write(&mut self, frame: Bytes) -> Result<()> {
+        match self {
+            Self::Stdout(output) => output.write_all(&frame)?,
+            Self::Store {
+                client,
+                user_agent,
+                batch,
+                frames,
+            } => {
+                if frame.len() > MAX_APPEND_BYTES {
+                    bail!("frame exceeds {MAX_APPEND_BYTES} bytes")
+                }
+                if *frames == MAX_APPEND_FRAMES
+                    || (!batch.is_empty() && batch.len() + frame.len() > MAX_APPEND_BYTES)
+                {
+                    flush_store(client, user_agent, batch, frames).await?;
+                }
+                batch.extend_from_slice(&frame);
+                *frames += 1;
+            }
+        }
+        Ok(())
+    }
+
+    async fn finish(&mut self) -> Result<()> {
+        match self {
+            Self::Stdout(output) => output.flush()?,
+            Self::Store {
+                client,
+                user_agent,
+                batch,
+                frames,
+            } => flush_store(client, user_agent, batch, frames).await?,
+        }
+        Ok(())
+    }
+}
+
+async fn flush_store(
+    client: &Client,
+    user_agent: &str,
+    batch: &mut BytesMut,
+    frames: &mut usize,
+) -> Result<()> {
+    let frame_count = *frames;
+    if frame_count == 0 {
+        return Ok(());
+    }
+    let body = batch.split().freeze();
+    *frames = 0;
+    let response = client
+        .post("/internal/v1/append")
+        .header(header::USER_AGENT, user_agent)
+        .body(body)
+        .send()
+        .await
+        .context("post store append")?;
+    let response = ensure_success(response).await?;
+    let response: AppendResponse = serde_json::from_slice(
+        &body_bytes(response, APPEND_RESPONSE_LIMIT)
+            .await
+            .context("read store append response")?,
+    )
+    .context("decode store append response")?;
+    if response.results.len() != frame_count {
+        bail!(
+            "store returned {} results for {frame_count} frames",
+            response.results.len()
+        )
+    }
+    for (index, result) in response.results.into_iter().enumerate() {
+        match result.status.as_str() {
+            "stored" | "duplicate" | "conflict" => {}
+            "invalid" => bail!(
+                "store rejected frame {index}: {}",
+                result.reason.as_deref().unwrap_or("invalid frame")
+            ),
+            status => bail!("store returned unknown status {status} for frame {index}"),
+        }
+    }
+    Ok(())
 }
 
 fn load_state(path: &Path) -> Result<BackfillState> {
@@ -354,16 +474,27 @@ pub async fn run(options: BackfillOptions) -> Result<()> {
         return Ok(());
     }
 
+    let output = match options.store_url.as_deref() {
+        Some(store_url) => {
+            let token = std::env::var(&options.internal_token_env)
+                .ok()
+                .filter(|token| !token.is_empty())
+                .map(Arc::from);
+            let client = Client::with_token(store_url, token)
+                .with_context(|| format!("create store client for {store_url}"))?;
+            FrameWriter::store(client, options.user_agent.clone())
+        }
+        None => FrameWriter::stdout(),
+    };
     let (sender, mut receiver) = mpsc::channel::<Bytes>(FRAME_QUEUE);
-    let writer: JoinHandle<Result<u64>> = tokio::task::spawn_blocking(move || {
-        let stdout = std::io::stdout();
-        let mut output = std::io::BufWriter::new(stdout.lock());
+    let writer: JoinHandle<Result<u64>> = tokio::spawn(async move {
+        let mut output = output;
         let mut written = 0_u64;
-        while let Some(frame) = receiver.blocking_recv() {
-            output.write_all(&frame)?;
+        while let Some(frame) = receiver.recv().await {
+            output.write(frame).await?;
             written += 1;
         }
-        output.flush()?;
+        output.finish().await?;
         Ok(written)
     });
     let concurrency = options.concurrency;
@@ -389,10 +520,6 @@ pub async fn run(options: BackfillOptions) -> Result<()> {
                             etag: outcome.etag,
                         },
                     );
-                    if let Err(error) = save_state(&options.state, &state) {
-                        result = Err(error);
-                        break;
-                    }
                 }
                 Err(error) => {
                     result = Err(error);
@@ -403,8 +530,9 @@ pub async fn run(options: BackfillOptions) -> Result<()> {
         result
     };
     drop(sender);
-    let written = writer.await.context("stdout writer task")??;
+    let written = writer.await.context("frame writer task")??;
     result?;
+    save_state(&options.state, &state)?;
     tracing::info!(frames = written, "backfill complete");
     Ok(())
 }
@@ -412,8 +540,15 @@ pub async fn run(options: BackfillOptions) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kb_core::store::decode_append_frame;
-    use std::io::Cursor;
+    use kb_core::{
+        http::{InternalAuth, Listeners, serve_all},
+        store::{RemoteStore, StoreView, decode_append_frame},
+    };
+    use kb_store::{
+        Config, Store,
+        service::{WriterHandle, router},
+    };
+    use std::{io::Cursor, time::Duration};
 
     #[test]
     fn raw_reserialization_preserves_order_and_number_bytes() {
@@ -451,5 +586,86 @@ mod tests {
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         );
         assert_eq!(&record.body[..], br#"{"killmail_id":42,"x":5.0}"#);
+    }
+
+    async fn wait_store_ready(client: &Client) {
+        for _ in 0..100 {
+            if let Ok(response) = client.get("/internal/v1/state").send().await
+                && response.status().is_success()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("in-process store did not become ready");
+    }
+
+    fn live_frame(id: u32, body: Bytes) -> Bytes {
+        encode_append_frame(
+            &Record::new(id, Hash20([id as u8; 20]), 0, body),
+            EVEREF_FMT,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn live_store_writer_batches_full_killmail_frames() {
+        let temp = tempfile::tempdir().unwrap();
+        let socket = temp.path().join("store.sock");
+        let config = Config {
+            data_dir: temp.path().join("data"),
+            packs_dir: Some(temp.path().join("packs")),
+            events_dir: Some(temp.path().join("events")),
+            journal_dir: Some(temp.path().join("journal")),
+            listen: Listeners(vec![format!("unix:{}", socket.display()).parse().unwrap()]),
+            min_free_bytes: 0,
+            group_commit_ms: 20,
+            ..Config::default()
+        };
+        let store = Store::open(config.clone()).unwrap();
+        let (writer, _writer_task) = WriterHandle::start(store);
+        let app = router(writer.clone(), InternalAuth { token: None }, 0);
+        let listeners = config.listen.clone();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            serve_all(&listeners, app, async {
+                let _ = stop_rx.await;
+            })
+            .await
+            .unwrap();
+        });
+        let base = format!("unix:{}", socket.display());
+        let client = Client::new(&base).unwrap();
+        wait_store_ready(&client).await;
+
+        let mut output = FrameWriter::store(client, "backfill-test".to_owned());
+        for id in 1..=1_001 {
+            output
+                .write(live_frame(id, Bytes::from_static(b"small")))
+                .await
+                .unwrap();
+        }
+        for id in 2_001..=2_003 {
+            output
+                .write(live_frame(id, Bytes::from(vec![7; 12 * 1024 * 1024])))
+                .await
+                .unwrap();
+        }
+        output.finish().await.unwrap();
+
+        let remote = RemoteStore::new(&base).unwrap();
+        assert_eq!(remote.high_seq().await.unwrap(), 1_004);
+        assert_eq!(
+            remote.get(1).await.unwrap().unwrap().body,
+            Bytes::from_static(b"small")
+        );
+        assert_eq!(
+            remote.get(2_003).await.unwrap().unwrap().body.len(),
+            12 * 1024 * 1024
+        );
+
+        writer.shutdown().await.unwrap();
+        stop_tx.send(()).unwrap();
+        server.await.unwrap();
     }
 }

@@ -182,7 +182,7 @@ See [Provider compatibility](docs/COMPATIBILITY.md) for the complete route inven
 4. `kb-index` and `kb-olap` extract their own representations. Records with unsupported or drifting schemas remain in the raw store and are quarantined in the affected derived tier.
 5. Sealed store packs appear in the Parquet dump manifest. Dumps contain ID/index metadata, not complete raw bodies; use the raw or batch API to retrieve bodies.
 
-An EVEREF backfill bypasses the ESI queue: `kb-admin backfill everef` reads each complete killmail body from the archive and writes `kb-store` append frames directly. It does not enqueue an ID/hash pair or call ESI, so ESI rate limits and token budgets do not apply.
+An EVEREF backfill bypasses the ESI queue: `kb-admin backfill everef` reads each complete killmail body from the archive and writes `kb-store` append frames directly. By default it writes frames to stdout for `kb-store import` on a stopped store. With `--store-url unix:/run/killapi/store.sock` (or an HTTP URL), it batches frames to the running store's `/internal/v1/append` endpoint instead, using `--internal-token-env` for the bearer token. Neither mode enqueues an ID/hash pair or calls ESI, so ESI rate limits and token budgets do not apply.
 
 The store directory has an exclusive writer lock. Do not run two `kb-store` processes against the same directory. Back up the raw store and operational SQLite/state files; Tantivy and ClickHouse can be rebuilt, but they are not substitutes for the raw backup.
 

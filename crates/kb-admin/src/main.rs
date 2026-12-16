@@ -72,6 +72,9 @@ pub struct EverefArgs {
     pub state: PathBuf,
     #[arg(long, default_value = "https://data.everef.net")]
     pub base_url: String,
+    /// POST append frames to a running kb-store instead of stdout.
+    #[arg(long)]
+    pub store_url: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -216,6 +219,8 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 concurrency: usize::from(args.concurrency),
                 state: args.state,
                 user_agent: agent.clone(),
+                store_url: args.store_url,
+                internal_token_env: cli.internal_token_env.clone(),
             })
             .await?;
             Ok(0)
