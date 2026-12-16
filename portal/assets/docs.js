@@ -6,6 +6,11 @@ window.KILLAPI_DOCS = {
       auth: "None", response: "Store status JSON"
     },
     {
+      id: "native-queue", method: "GET", path: "/v1/queue", title: "Ingest queue",
+      description: "Read pending killmails, per-lane queue depth, and ESI token budgets.",
+      auth: "None", response: "Queue status JSON"
+    },
+    {
       id: "native-kill", method: "GET", path: "/v1/killmails/{id}", title: "Raw killmail",
       description: "Retrieve the original ESI killmail body by its numeric ID.",
       auth: "None", response: "Original ESI JSON",
@@ -53,8 +58,8 @@ window.KILLAPI_DOCS = {
     },
     {
       id: "native-submissions", method: "POST", path: "/v1/submissions", title: "Submit killmails",
-      description: "Submit ID/hash pairs for asynchronous ESI ingestion.",
-      auth: "Bearer API key", response: "202 accepted JSON", body: '{"killmails":[{"id":1001,"hash":"0123456789abcdef0123456789abcdef01234567"}]}',
+      description: "Submit up to 5,000 ID/hash pairs for asynchronous ESI ingestion. API key is optional in the current open mode; no per-key quota is enforced.",
+      auth: "Optional Bearer API key", response: "202 accepted JSON", body: '{"killmails":[{"id":1001,"hash":"0123456789abcdef0123456789abcdef01234567"}]}',
       params: [["killmails", "Array of ID/hash pairs."]]
     },
     {

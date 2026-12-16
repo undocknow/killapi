@@ -140,8 +140,9 @@
       readJson(`${base}/v1/status`),
       readJson(`${base}/v1/search/status`),
       readJson(`${base}/api/feed/status`),
+      readJson(`${base}/v1/queue`),
     ]);
-    const [status, search, feed] = results;
+    const [status, search, feed, queue] = results;
     const healthy = status.status === "fulfilled" && search.status === "fulfilled";
     text("service-status", healthy ? "Operational" : "Partially available");
     $("service-dot").classList.toggle("status-dot-error", !healthy);
@@ -161,6 +162,15 @@
     } else {
       text("event-head", "—");
       text("feed-clients", "—");
+    }
+    if (queue.status === "fulfilled") {
+      const pending = Number(queue.value.pending || 0);
+      const capacity = Number(queue.value.max_pending || 0);
+      text("ingest-queue", pending.toLocaleString());
+      text("ingest-queue-detail", `${capacity.toLocaleString()} max pending`);
+    } else {
+      text("ingest-queue", "—");
+      text("ingest-queue-detail", "Queue unavailable");
     }
     text("refresh-time", new Date().toLocaleTimeString());
   }

@@ -1,4 +1,4 @@
-use crate::db::{EnqueueError, EnqueueOutcome, KeyError, Source};
+use crate::db::{EnqueueError, EnqueueOutcome, Source};
 use crate::service::Ingest;
 use axum::body::to_bytes;
 use axum::extract::{Path, Request, State};
@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 pub fn public_router(ingest: Arc<Ingest>) -> Router {
     Router::new()
+        .route("/v1/queue", get(queue_stats))
         .route("/v1/submissions", post(submit))
         .route("/v1/submissions/{id}", get(submission_status))
         .merge(crate::zkill::router(ingest.clone()))
@@ -85,12 +86,7 @@ async fn submit(
     headers: HeaderMap,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let key_hash = bearer_key_hash(&headers)?;
-    ingest
-        .db
-        .key_checked(&key_hash, ingest.now_ms())
-        .await
-        .map_err(key_error)?;
+    let key_hash = bearer_key_hash(&headers).ok();
     let request: SubmissionRequest =
         json_body(request, ingest.config.limits.submit_max_body_bytes).await?;
     if request.killmails.len() > ingest.config.limits.submit_max_items {
@@ -99,7 +95,7 @@ async fn submit(
             ingest.config.limits.submit_max_items
         )));
     }
-    let principal = hex::encode(key_hash);
+    let principal = key_hash.map(hex::encode);
     let mut response = SubmissionResponse {
         accepted: 0,
         known: 0,
@@ -125,24 +121,19 @@ async fn submit(
             });
             continue;
         };
-        match ingest.db.consume_quota(&key_hash, ingest.now_ms()).await {
-            Ok(true) => {}
-            Ok(false) => {
-                response.rejected.push(Rejection {
-                    index,
-                    reason: "quota",
-                });
-                continue;
-            }
-            Err(error) => return Err(key_error(error)),
-        }
         if ingest.store.has(id).await.map_err(store_error)? {
             response.known += 1;
             continue;
         }
         match ingest
             .db
-            .enqueue(id, hash, Source::Submit, Some(&principal), ingest.now_ms())
+            .enqueue(
+                id,
+                hash,
+                Source::Submit,
+                principal.as_deref(),
+                ingest.now_ms(),
+            )
             .await
         {
             Ok(EnqueueOutcome::Queued) => {
@@ -200,15 +191,6 @@ fn bearer_key_hash(headers: &HeaderMap) -> Result<[u8; 32], ApiError> {
 
 fn unauthorized() -> ApiError {
     ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", "invalid API key")
-}
-
-fn key_error(error: KeyError) -> ApiError {
-    match error {
-        KeyError::NotFound => unauthorized(),
-        KeyError::Suspended => {
-            ApiError::new(StatusCode::FORBIDDEN, "forbidden", "API key is suspended")
-        }
-    }
 }
 
 async fn json_body<T: serde::de::DeserializeOwned>(
@@ -389,10 +371,10 @@ struct CreateKeyRequest {
 }
 
 const fn default_rate() -> u32 {
-    600
+    6000
 }
 const fn default_burst() -> u32 {
-    100
+    5000
 }
 
 async fn create_key(
@@ -496,10 +478,16 @@ async fn queue_stats(State(ingest): State<Arc<Ingest>>) -> Result<Response, ApiE
     let now = ingest.now_ms();
     let lanes = ingest.db.lane_stats(now).await.map_err(database_error)?;
     let pending = lanes.iter().map(|lane| lane.depth).sum::<u64>();
+    let budget = ingest.budget.snapshot(now);
     Ok(Json(json!({
         "pending": pending,
         "max_pending": ingest.config.limits.max_pending,
         "lanes": lanes,
+        "esi": {
+            "total": {"remaining": budget.total.remaining, "capacity": budget.total.capacity},
+            "untrusted": {"remaining": budget.untrusted.remaining, "capacity": budget.untrusted.capacity},
+            "peer": {"remaining": budget.peer.remaining, "capacity": budget.peer.capacity},
+        }
     }))
     .into_response())
 }

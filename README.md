@@ -195,7 +195,7 @@ kb-index --config /etc/killapi/index.toml rebuild
 kb-olap --config /etc/killapi/olap.toml rebuild
 kb-olap --config /etc/killapi/olap.toml dims load
 
-kb-admin key create --name my-client --rate-per-hour 600 --burst 100
+kb-admin key create --name my-client --rate-per-hour 6000 --burst 5000
 kb-admin key list
 kb-admin backfill everef --from 2026-01-01 --to 2026-01-02
 kb-admin gapfill r2z2 --from 2026-01-01 --to 2026-01-02

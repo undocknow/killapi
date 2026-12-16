@@ -43,6 +43,19 @@ struct State {
     peer: Bucket,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct BucketSnapshot {
+    pub remaining: f64,
+    pub capacity: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BudgetSnapshot {
+    pub total: BucketSnapshot,
+    pub untrusted: BucketSnapshot,
+    pub peer: BucketSnapshot,
+}
+
 /// Shared ESI budget. Lane 1 and lane 3 each draw from both the total bucket and
 /// their own sub-bucket, so together they cannot consume lane 0's reserve.
 pub struct TokenBuckets {
@@ -120,6 +133,25 @@ impl TokenBuckets {
         state.total.tokens = 0.0;
     }
 
+    pub fn snapshot(&self, now_ms: i64) -> BudgetSnapshot {
+        let mut state = self.state.lock().expect("token bucket lock");
+        refill(&mut state, now_ms);
+        BudgetSnapshot {
+            total: BucketSnapshot {
+                remaining: state.total.tokens,
+                capacity: state.total.capacity,
+            },
+            untrusted: BucketSnapshot {
+                remaining: state.untrusted.tokens,
+                capacity: state.untrusted.capacity,
+            },
+            peer: BucketSnapshot {
+                remaining: state.peer.tokens,
+                capacity: state.peer.capacity,
+            },
+        }
+    }
+
     pub fn available(&self, lane: i64, now_ms: i64) -> f64 {
         let mut state = self.state.lock().expect("token bucket lock");
         refill(&mut state, now_ms);
@@ -132,7 +164,11 @@ impl TokenBuckets {
 }
 
 fn reservation(lane: i64) -> f64 {
-    if lane == 1 || lane == 3 { ERROR_TOKENS } else { REQUEST_TOKENS }
+    if lane == 1 || lane == 3 {
+        ERROR_TOKENS
+    } else {
+        REQUEST_TOKENS
+    }
 }
 
 fn refill(state: &mut State, now_ms: i64) {

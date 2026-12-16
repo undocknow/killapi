@@ -77,6 +77,19 @@ newest_ingested_at, lag_seconds, formats
 
 The response is cacheable for five seconds. `high_seq` is the raw event-log cursor used by the stream/feed APIs, not a killmail ID.
 
+`GET /v1/queue` returns the ingest queue depth and ESI token budget:
+
+```json
+{
+  "pending": 12,
+  "max_pending": 200000,
+  "lanes": [{"lane": 0, "depth": 0, "oldest_age_seconds": null}],
+  "esi": {"total": {"remaining": 1800, "capacity": 1800}}
+}
+```
+
+`pending` is the number of killmails waiting in the ingest queue. `lanes` includes all four lanes, including empty ones; `oldest_age_seconds` is null for an empty lane. The `esi` object reports total, untrusted, and peer token budgets. This endpoint is public and uses the same permissive CORS policy as submissions.
+
 ## Search
 
 ### Routes
@@ -266,7 +279,7 @@ Only sealed packs appear. A shard is generated on demand; if generation exceeds 
 Public submissions require an API key. Create one through `kb-admin`, which uses the internal ingest listener:
 
 ```sh
-kb-admin key create --name my-client --rate-per-hour 600 --burst 100
+kb-admin key create --name my-client --rate-per-hour 6000 --burst 5000
 ```
 
 The returned plaintext `key` is shown once and has the form `kb_` followed by 43 base64url characters. Store only the plaintext needed by the client; the service stores its SHA-256 hash.
@@ -296,7 +309,7 @@ A 202 response reports per-request outcomes:
 - `duplicate_pending`: pairs already queued.
 - `rejected`: objects with an input `index` and `reason` (`bad_id`, `bad_hash`, or `quota`).
 
-The supplied configuration allows 500 items and 131,072 request-body bytes per submission. Invalid keys return 401, suspended keys 403, an oversized body 413, and a full ingest queue 429 with `Retry-After: 1`. Per-key hourly rate and burst quotas are independent of nginx's request-rate limit.
+The supplied configuration allows 5,000 items and 1,048,576 request-body bytes per submission. API keys are optional in the current open-ingest mode; a valid Bearer key is used only to identify the source. Missing, malformed, suspended, and deleted keys are accepted. Per-key quotas are not enforced; `rate_per_hour` and `burst` remain key metadata. An oversized body returns 413, and a full ingest queue returns 429 with `Retry-After: 1`. Nginx's request-rate limit is independent.
 
 Poll `GET /v1/submissions/{id}` to inspect an ID:
 
