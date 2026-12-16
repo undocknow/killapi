@@ -149,10 +149,14 @@
       <div class="section-heading">
         <p class="eyebrow">LIVE</p>
         <h2 id="stream-title">Killmail stream</h2>
-        <p>Connect to killapi’s EVE-KILL-compatible SSE feed. The browser resumes with the last event ID when reconnecting.</p>
+        <p>Choose a protocol and connect to the current killapi instance. SSE reconnects with the last event ID; queue protocols keep their own server-side cursors.</p>
       </div>
       <div class="stream-controls">
+        <label class="field-label" for="stream-protocol">Protocol <select class="text-input" id="stream-protocol"><option value="evekill">EVE-KILL SSE</option><option value="native">Native SSE</option><option value="kms-full">killmail.stream full</option><option value="kms-fast">killmail.stream fast</option><option value="redisq">RedisQ / listen.php</option><option value="socket">SocketKill HTTP polling</option></select></label>
         <label class="field-label" for="stream-topics">Topics <input class="text-input" id="stream-topics" value="all" placeholder="all, solo, highsec"></label>
+        <label class="field-label" for="stream-since" hidden>Start at sequence <input class="text-input" id="stream-since" type="number" min="0" value="0"></label>
+        <label class="field-label" for="stream-include" hidden>Include <select class="text-input" id="stream-include"><option value="summary">summary</option><option value="body">body</option><option value="summary,body">summary + body</option></select></label>
+        <label class="field-label" for="stream-queue" hidden>Queue ID <input class="text-input" id="stream-queue" value="portal-demo" maxlength="128"></label>
         <button class="button button-primary" id="stream-connect" type="button">Connect</button>
         <button class="button button-secondary" id="stream-disconnect" type="button" disabled>Disconnect</button>
         <button class="button button-quiet" id="stream-clear" type="button">Clear</button>
@@ -160,7 +164,7 @@
       </div>
       <div class="stream-grid">
         <div class="event-list" id="stream-events" aria-live="polite"></div>
-        <aside class="stream-note"><h3>Resume without gaps</h3><p>Each frame carries a store sequence. Keep it in `Last-Event-ID` when reconnecting; the feed replays from that sequence.</p><code>lastEventId=&lt;sequence&gt;</code><p>Events are capped at 30 in this browser view. Nothing is written to your instance.</p></aside>
+        <aside class="stream-note"><h3>Resume without gaps</h3><p>SSE frames carry a store sequence and replay with `Last-Event-ID`. Queue protocols keep their own cursor on the killapi server.</p><code>lastEventId=&lt;sequence&gt;</code><p>Events are capped at 30 in this browser view. Nothing is written to your instance.</p></aside>
       </div>
     </section>
 

@@ -22,10 +22,10 @@ The portal includes:
 - raw-store, search-index, and feed health cards;
 - a request workbench with method/path editing, optional bearer token, JSON bodies, response headers, and local request history;
 - zKillboard-compatible killmail lookup;
-- an EVE-KILL SSE demo with topic filters, `lastEventId` resume, and a 30-event browser cap;
+- a live stream demo with Native SSE, EVE-KILL SSE, killmail.stream full/fast, RedisQ, and Socket.IO HTTP polling;
 - curl examples, a color-theme toggle, responsive layout, keyboard focus, and reduced-motion support.
 
-The portal never stores bearer tokens on the server. Request history and theme are stored only in the browser. It does not require a WebSocket endpoint; the stream demo uses SSE.
+The portal never stores bearer tokens on the server. Request history and theme are stored only in the browser. It uses SSE and HTTP polling for the live stream; no WebSocket endpoint is required.
 
 ## Verification
 

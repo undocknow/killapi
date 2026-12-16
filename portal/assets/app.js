@@ -6,6 +6,9 @@
     provider: "native",
     endpoint: null,
     eventSource: null,
+    streamController: null,
+    streamRunning: false,
+    socketSid: null,
     lastEventId: sessionStorage.getItem("killapi-stream-id") || "",
     history: [],
   };
@@ -264,7 +267,7 @@
     $("stream-events").innerHTML = '<div class="event-empty">Connect to see the next killmail event.</div>';
   }
 
-  function appendStreamEvent(event) {
+  function appendStreamEvent(event, persistCursor = true) {
     const data = event.data;
     let parsed = data;
     try { parsed = JSON.parse(data); } catch { /* Some heartbeats are plain text. */ }
@@ -284,42 +287,188 @@
     $("stream-events").querySelector(".event-empty")?.remove();
     $("stream-events").prepend(card);
     while ($("stream-events").children.length > 30) $("stream-events").lastElementChild.remove();
-    if (event.lastEventId) {
+    if (persistCursor && event.lastEventId) {
       state.lastEventId = event.lastEventId;
       sessionStorage.setItem("killapi-stream-id", state.lastEventId);
     }
   }
 
-  function connectStream() {
-    if (state.eventSource) state.eventSource.close();
-    const topics = $("stream-topics").value.trim() || "all";
-    let url;
-    try {
-      url = new URL(`${baseUrl()}/api/feed/stream`);
-      url.searchParams.set("topics", topics);
+  function streamSleep(ms, signal) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  async function streamJson(url, signal) {
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }
+
+  function emitPollRecord(record) {
+    const data = record?.killmail || record;
+    const id = record?.killID || record?.killmail_id || record?.id || data?.killmail_id || "";
+    appendStreamEvent({ data: JSON.stringify(data), lastEventId: String(id) }, false);
+  }
+
+  async function pollQueue(protocol, controller) {
+    const signal = controller.signal;
+    const queue = $("stream-queue").value.trim() || "portal-demo";
+    while (!signal.aborted) {
+      let url;
+      if (protocol === "redisq") {
+        url = new URL(`${baseUrl()}/listen.php`);
+        url.searchParams.set("queueID", queue);
+        url.searchParams.set("ttw", "10");
+      } else {
+        url = new URL(`${baseUrl()}/poll/${encodeURIComponent(queue)}`);
+        url.searchParams.set("stream", protocol === "kms-fast" ? "fast" : "full");
+        url.searchParams.set("ttw", "20");
+      }
+      try {
+        const data = await streamJson(url, signal);
+        if (protocol === "redisq") {
+          if (data.package) emitPollRecord(data.package);
+        } else if (Array.isArray(data)) {
+          data.forEach(emitPollRecord);
+        }
+        text("stream-status", "Connected");
+      } catch (error) {
+        if (error.name === "AbortError") break;
+        text("stream-status", "Retrying…");
+        try { await streamSleep(3000, signal); } catch { break; }
+      }
+    }
+  }
+
+  function socketUrl(sid) {
+    const url = new URL(`${baseUrl()}/socket.io/`);
+    url.searchParams.set("EIO", "4");
+    url.searchParams.set("transport", "polling");
+    url.searchParams.set("_", String(Date.now()));
+    if (sid) url.searchParams.set("sid", sid);
+    return url;
+  }
+
+  async function socketText(url, signal, options = {}) {
+    const response = await fetch(url, { ...options, signal });
+    const body = await response.text();
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${body.slice(0, 120)}`);
+    return body;
+  }
+
+  async function socketSession(controller) {
+    const signal = controller.signal;
+    const handshake = await socketText(socketUrl(), signal);
+    if (!handshake.startsWith("0")) throw new Error("Unexpected Engine.IO handshake");
+    const sid = JSON.parse(handshake.slice(1)).sid;
+    state.socketSid = sid;
+    const url = socketUrl(sid);
+    const options = { method: "POST", headers: { "Content-Type": "text/plain" }, body: "40" };
+    await socketText(url, signal, options);
+    while (!signal.aborted) {
+      const payload = await socketText(url, signal);
+      for (const packet of payload.split("\u001e")) {
+        if (packet === "2") {
+          await socketText(url, signal, { ...options, body: "3" });
+        } else if (packet.startsWith("42")) {
+          const event = JSON.parse(packet.slice(2));
+          if (event[0] === "raw-kill") emitPollRecord(event[1]);
+        }
+      }
+      text("stream-status", "Connected");
+    }
+  }
+
+  async function pollSocket(controller) {
+    const signal = controller.signal;
+    while (!signal.aborted) {
+      try {
+        await socketSession(controller);
+      } catch (error) {
+        if (error.name === "AbortError") break;
+        text("stream-status", "Retrying…");
+        try { await streamSleep(3000, signal); } catch { break; }
+      }
+    }
+  }
+
+  function connectSse(protocol, controller) {
+    const url = protocol === "native"
+      ? new URL(`${baseUrl()}/v1/stream`)
+      : new URL(`${baseUrl()}/api/feed/stream`);
+    if (protocol === "native") {
+      url.searchParams.set("since", $("stream-since").value || state.lastEventId || "0");
+      url.searchParams.set("include", $("stream-include").value);
+    } else {
+      url.searchParams.set("topics", $("stream-topics").value.trim() || "all");
       if (state.lastEventId) url.searchParams.set("lastEventId", state.lastEventId);
-    } catch (error) {
-      notify("Enter a valid base URL first", true);
-      return;
     }
     const source = new EventSource(url);
     state.eventSource = source;
-    text("stream-status", "Connecting…");
-    $("stream-connect").disabled = true;
-    $("stream-disconnect").disabled = false;
-    source.onopen = () => { text("stream-status", "Connected"); };
+    source.onopen = () => {
+      if (state.eventSource === source) text("stream-status", "Connected");
+    };
     source.onmessage = appendStreamEvent;
     source.addEventListener("killmail", appendStreamEvent);
     source.addEventListener("lagged", appendStreamEvent);
-    source.onerror = () => { text("stream-status", "Reconnecting…"); };
+    source.onerror = () => {
+      if (state.eventSource === source) text("stream-status", "Reconnecting…");
+    };
+  }
+
+  function connectStream() {
+    const protocol = $("stream-protocol").value;
+    try { new URL(baseUrl()); } catch { notify("Enter a valid base URL first", true); return; }
+    state.streamController?.abort();
+    state.eventSource?.close();
+    const controller = new AbortController();
+    state.streamController = controller;
+    state.streamRunning = true;
+    text("stream-status", "Connecting…");
+    $("stream-connect").disabled = true;
+    $("stream-disconnect").disabled = false;
+    if (protocol === "native" || protocol === "evekill") {
+      connectSse(protocol, controller);
+    } else if (protocol === "socket") {
+      void pollSocket(controller);
+    } else {
+      void pollQueue(protocol, controller);
+    }
   }
 
   function disconnectStream() {
-    if (state.eventSource) state.eventSource.close();
+    state.streamController?.abort();
+    state.streamController = null;
+    state.streamRunning = false;
+    state.eventSource?.close();
     state.eventSource = null;
+    if (state.socketSid) {
+      const url = socketUrl(state.socketSid);
+      void fetch(url, { method: "POST", headers: { "Content-Type": "text/plain" }, body: "1" }).catch(() => {});
+      state.socketSid = null;
+    }
     text("stream-status", "Disconnected");
     $("stream-connect").disabled = false;
     $("stream-disconnect").disabled = true;
+  }
+
+  function updateStreamFields() {
+    const protocol = $("stream-protocol").value;
+    $("stream-topics").closest("label").hidden = protocol !== "evekill";
+    $("stream-since").closest("label").hidden = protocol !== "native";
+    $("stream-include").closest("label").hidden = protocol !== "native";
+    $("stream-queue").closest("label").hidden = !["kms-full", "kms-fast", "redisq"].includes(protocol);
   }
 
   function toggleTheme() {
@@ -339,6 +488,10 @@
   $("lookup-form").addEventListener("submit", lookupKillmail);
   $("stream-connect").addEventListener("click", connectStream);
   $("stream-disconnect").addEventListener("click", disconnectStream);
+  $("stream-protocol").addEventListener("change", () => {
+    disconnectStream();
+    updateStreamFields();
+  });
   $("stream-clear").addEventListener("click", renderStreamEmpty);
   $("refresh-health").addEventListener("click", loadHealth);
   $("theme-toggle").addEventListener("click", toggleTheme);
@@ -357,6 +510,7 @@
   $("base-url").value = window.location.origin;
   loadHistory();
   renderStreamEmpty();
+  updateStreamFields();
   selectProvider("native");
   loadHealth().catch(() => {
     text("service-status", "Offline");

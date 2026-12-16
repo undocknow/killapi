@@ -724,8 +724,10 @@ docker run -d --name "$NGINX_NAME" -p "127.0.0.1:$NGINX_PORT:80" \
     -v "$REPO/portal:/usr/share/killapi/portal:ro" nginx:stable >/dev/null
 CONTAINERS+=("$NGINX_NAME")
 wait_for nginx 10 curl -fsS "$A_URL/v1/status"
-curl -fsS "$A_URL/" | grep -q 'API documentation' || die "portal index missing"
-curl -fsS "$A_URL/assets/app.js" | grep -q 'connectStream' || die "portal JavaScript missing"
+curl -fsS "$A_URL/" -o "$ROOT/portal.html"
+grep -q 'API documentation' "$ROOT/portal.html" || die "portal index missing"
+curl -fsS "$A_URL/assets/app.js" -o "$ROOT/portal-app.js"
+grep -q 'connectStream' "$ROOT/portal-app.js" || die "portal JavaScript missing"
 
 # Create one API key through the real internal ingest endpoint.
 curl -fsS -X POST --unix-socket "$A_INGEST_INTERNAL_SOCK" \
