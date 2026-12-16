@@ -280,6 +280,35 @@ async fn status_reports_store_metadata_and_sealing_progress() {
     assert_eq!(status["max_id"], id);
 }
 
+#[tokio::test]
+async fn status_tracks_bulk_appends_without_rescanning_metadata() {
+    let mut fixture = Fixture::new();
+    let app = fixture.app();
+    append_many(
+        &mut fixture.store,
+        (1..=1_000).map(|id| (id, 1, Bytes::from_static(b"body"))),
+    );
+    let response = call(&app, request("GET", "/v1/status")).await;
+    let first: Value = serde_json::from_slice(&body(response).await).unwrap();
+    assert_eq!(first["records"], 1_000);
+    assert_eq!(first["max_id"], 1_000);
+    assert_eq!(first["high_seq"], 1_000);
+    let expected = fixture.store.reader().get(1_000).unwrap().unwrap();
+    assert_eq!(first["newest_ingested_at"], expected.ingested_at);
+
+    append_many(
+        &mut fixture.store,
+        (1_001..=2_000).map(|id| (id, 1, Bytes::from_static(b"body"))),
+    );
+    let response = call(&app, request("GET", "/v1/status")).await;
+    let second: Value = serde_json::from_slice(&body(response).await).unwrap();
+    assert_eq!(second["records"], 2_000);
+    assert_eq!(second["max_id"], 2_000);
+    assert_eq!(second["high_seq"], 2_000);
+    let expected = fixture.store.reader().get(2_000).unwrap().unwrap();
+    assert_eq!(second["newest_ingested_at"], expected.ingested_at);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn batch_of_500_ids_spans_three_packs_and_loads_each_block_once() {
     let mut fixture = Fixture::new();

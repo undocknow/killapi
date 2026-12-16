@@ -11,7 +11,7 @@ use std::{
     fs::{self, File, Metadata},
     os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::{AtomicU64, Ordering}},
+    sync::{Arc, atomic::{AtomicU32, AtomicU64, Ordering}},
     time::{Duration, Instant},
 };
 
@@ -99,6 +99,8 @@ pub struct Snapshot {
     head: RwLock<HashMap<u32, HeadLocation>>,
     tail: Mutex<TailState>,
     high_seq: AtomicU64,
+    max_unsealed_id: AtomicU32,
+    newest_ingested_at: AtomicU32,
     block_cache: Cache<BlockKey, Arc<super::Block>>,
     block_cache_misses: Arc<AtomicU64>,
 }
@@ -213,7 +215,8 @@ impl Snapshot {
             expected_event_seq = Some(scan.next_seq);
         }
 
-        Ok(Arc::new(Self {
+        let max_unsealed_id = head.keys().max().copied().unwrap_or(0);
+        let snapshot = Arc::new(Self {
             manifest,
             fingerprint,
             packs,
@@ -222,9 +225,16 @@ impl Snapshot {
             head: RwLock::new(head),
             tail: Mutex::new(tail),
             high_seq: AtomicU64::new(high_seq),
+            max_unsealed_id: AtomicU32::new(max_unsealed_id),
+            newest_ingested_at: AtomicU32::new(0),
             block_cache,
             block_cache_misses,
-        }))
+        });
+        let newest_ingested_at = snapshot.newest_ingested_at()?;
+        snapshot
+            .newest_ingested_at
+            .store(newest_ingested_at, Ordering::Release);
+        Ok(snapshot)
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -262,10 +272,10 @@ impl Snapshot {
             let head = self.head.read();
             let sealed_records = self.manifest.packs.iter().map(|pack| u64::from(pack.records)).sum::<u64>();
             let max_sealed = self.manifest.packs.iter().map(|pack| pack.max_id).max().unwrap_or(0);
-            let max_unsealed = head.keys().max().copied().unwrap_or(0);
+            let max_unsealed = self.max_unsealed_id.load(Ordering::Acquire);
             (sealed_records + head.len() as u64, max_sealed.max(max_unsealed), head.len() as u64)
         };
-        let newest_ingested_at = self.newest_ingested_at()?;
+        let newest_ingested_at = self.newest_ingested_at.load(Ordering::Acquire);
         Ok(super::RemoteState {
             store_id: self.manifest.store_id.clone(),
             high_seq: self.high_seq(),
@@ -518,6 +528,7 @@ impl Snapshot {
                 for entry in &scan.entries {
                     if !journal.meta.sealed && entry.seq > self.manifest.sealed_seq {
                         insert_head(&mut head, index, entry);
+                        self.max_unsealed_id.fetch_max(entry.id.0, Ordering::AcqRel);
                     }
                     self.high_seq.fetch_max(entry.seq, Ordering::AcqRel);
                 }
@@ -536,6 +547,10 @@ impl Snapshot {
                 file.read_exact_at(&mut bytes, offset).map_err(|e| StoreError::io_at(&event_file.path, e))?;
                 match Event::decode(&bytes) {
                     Ok(event) if event.seq == tail.event_next_seq + record_index => {
+                        if event.kind == super::EventKind::Record {
+                            self.newest_ingested_at
+                                .store(event.ingested_at, Ordering::Release);
+                        }
                         self.high_seq.fetch_max(event.seq, Ordering::AcqRel);
                         offset += EVENT_RECORD_BYTES as u64;
                     }
