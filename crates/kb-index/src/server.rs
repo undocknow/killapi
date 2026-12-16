@@ -28,6 +28,27 @@ pub(crate) struct AppState {
     pub(crate) max_limit: usize,
 }
 
+fn compatibility_cors() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([Method::GET, Method::HEAD, Method::POST, Method::OPTIONS])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+            header::AUTHORIZATION,
+            header::HeaderName::from_static("last-event-id"),
+        ])
+        .expose_headers([
+            header::CONTENT_TYPE,
+            header::CONTENT_LENGTH,
+            header::ETAG,
+            header::LINK,
+            header::RETRY_AFTER,
+            header::HeaderName::from_static("x-killmail-hash"),
+            header::HeaderName::from_static("x-killmail-format"),
+        ])
+}
+
 pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
     let public = Router::new()
         .route("/v1/search/killmails", get(search).options(cors_preflight))
@@ -84,6 +105,7 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
                 "method not allowed",
             )
         })
+        .layer(compatibility_cors())
         .with_state(AppState {
             etl,
             store,

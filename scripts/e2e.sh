@@ -840,7 +840,27 @@ curl -fsS "$A_URL/v1/killmails/$SUBMIT_ID/$(cat "$ROOT/control/$SUBMIT_ID.hash")
 cmp -s "$ROOT/submit-hash.body" "$ROOT/expected/$SUBMIT_ID.json" || die "hash-addressed body differs"
 
 # Provider-compatible read APIs use the same raw record and public nginx edge.
-curl -fsS "$A_URL/api/killID/$SUBMIT_ID/" -o "$ROOT/compat-zkill.json"
+curl -fsS -H 'Origin: https://killboard.pages.dev' -D "$ROOT/cors-list.headers" \
+    "$A_URL/api/killmails?limit=1" -o "$ROOT/cors-list.json"
+tr -d '\r' <"$ROOT/cors-list.headers" | grep -qi '^access-control-allow-origin: \*$' || \
+    die "EVE-KILL list is missing CORS headers"
+curl -fsS -H 'Origin: https://killboard.pages.dev' -D "$ROOT/cors-top10.headers" \
+    "$A_URL/api/top10" -o "$ROOT/cors-top10.json"
+tr -d '\r' <"$ROOT/cors-top10.headers" | grep -qi '^access-control-allow-origin: \*$' || \
+    die "SocketKill top10 is missing CORS headers"
+curl -fsS -X OPTIONS -H 'Origin: https://killboard.pages.dev' \
+    -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' \
+    -D "$ROOT/cors-search.headers" "$A_URL/api/killmails/search" -o "$ROOT/cors-search.txt"
+tr -d '\r' <"$ROOT/cors-search.headers" | grep -qi '^access-control-allow-origin: \*$' || \
+    die "bulk search preflight is missing CORS origin"
+tr -d '\r' <"$ROOT/cors-search.headers" | grep -qi '^access-control-allow-methods: .*POST' || \
+    die "bulk search preflight is missing POST"
+tr -d '\r' <"$ROOT/cors-search.headers" | grep -qi '^access-control-allow-headers: .*content-type' || \
+    die "bulk search preflight is missing content-type"
+curl -fsS -H 'Origin: https://killboard.pages.dev' -D "$ROOT/compat-zkill.headers" \
+    "$A_URL/api/killID/$SUBMIT_ID/" -o "$ROOT/compat-zkill.json"
+tr -d '\r' <"$ROOT/compat-zkill.headers" | grep -qix 'access-control-allow-origin: \*' || \
+    die "zKillboard CORS origin is duplicated or missing"
 jq -e --argjson id "$SUBMIT_ID" --arg hash "$(cat "$ROOT/control/$SUBMIT_ID.hash")" \
     'length == 1 and .[0].killmail_id == $id and .[0].zkb.hash == $hash' "$ROOT/compat-zkill.json" >/dev/null || \
     die "zKillboard compatibility response differs"

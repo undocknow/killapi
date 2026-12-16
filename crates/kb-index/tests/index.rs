@@ -492,3 +492,78 @@ async fn packref_replay_is_idempotent() {
     etl.follow_from(0).await.unwrap();
     assert_eq!(etl.docs(), 5);
 }
+
+#[tokio::test]
+async fn compatibility_cors_covers_lists_and_preflight() {
+    let (temp, store) = store_with_records(Vec::new());
+    let etl = Etl::open(
+        config(&temp, &temp.path().join("store")),
+        store,
+        Arc::new(Dims::default()),
+    )
+    .unwrap();
+    let app = kb_index::server::router(etl, 100);
+
+    for path in ["/api/killmails?limit=1", "/api/top10"] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("Origin", "https://killboard.pages.dev")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .unwrap(),
+            "*",
+            "{path}"
+        );
+    }
+
+    let preflight = app
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/api/killmails/search")
+                .header("Origin", "https://killboard.pages.dev")
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "content-type")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(preflight.status().is_success(), "{:?}", preflight.headers());
+    assert_eq!(
+        preflight
+            .headers()
+            .get("access-control-allow-origin")
+            .unwrap(),
+        "*"
+    );
+    assert!(
+        preflight
+            .headers()
+            .get("access-control-allow-methods")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("POST")
+    );
+    assert!(
+        preflight
+            .headers()
+            .get("access-control-allow-headers")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("content-type")
+    );
+}
