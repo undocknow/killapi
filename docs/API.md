@@ -82,7 +82,7 @@ The response is cacheable for five seconds. `high_seq` is the raw event-log curs
 ```json
 {
   "pending": 12,
-  "max_pending": 200000,
+  "max_pending": 5000000,
   "lanes": [{"lane": 0, "depth": 0, "oldest_age_seconds": null}],
   "esi": {"total": {"remaining": 1800, "capacity": 1800}}
 }

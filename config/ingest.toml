@@ -18,6 +18,6 @@ max_inflight = 4
 request_timeout_secs = 15
 
 [limits]
-max_pending = 200000
+max_pending = 5000000
 submit_max_items = 5000
 submit_max_body_bytes = 1048576

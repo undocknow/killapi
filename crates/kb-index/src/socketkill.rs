@@ -417,10 +417,10 @@ async fn top10(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
         |_| true,
     )
     .await?;
-    Ok(Json(top10_records(records)))
+    Ok(Json(top10_records(records, state.compat.dims())))
 }
 
-fn top10_records(records: Vec<CompatRecord>) -> Value {
+fn top10_records(records: Vec<CompatRecord>, dims: &kb_core::dims::Dims) -> Value {
     let mut aggregate = Aggregate::default();
     let mut valuable = Vec::with_capacity(records.len());
     for record in &records {
@@ -451,9 +451,13 @@ fn top10_records(records: Vec<CompatRecord>) -> Value {
         .into_iter()
         .take(10)
         .map(|record| {
+            let ship_name = u32::try_from(record.extracted.victim.ship_type)
+                .ok()
+                .and_then(|id| dims.type_info(id))
+                .map(|info| info.name);
             json!({
                 "killID": record.extracted.id, "value": record.zkb.total_value,
-                "shipID": record.extracted.victim.ship_type, "victimName": Value::Null,
+                "shipID": record.extracted.victim.ship_type, "shipName": ship_name, "victimName": Value::Null,
                 "systemID": record.extracted.system, "time": rfc3339_millis(record.extracted.time),
             })
         })
@@ -861,6 +865,7 @@ mod tests {
         let (_, top) = response(app.clone(), "/api/top10").await;
         assert_eq!(top["sampleSize"], 2);
         assert_eq!(top["topValue"].as_array().unwrap().len(), 2);
+        assert_eq!(top["topValue"][0]["shipName"], "Rifter");
         assert_eq!(top["ships"][0]["count"], 2);
         let (status, detail) = response(app, "/api/kill/1").await;
         assert_eq!(status, StatusCode::OK);

@@ -305,18 +305,20 @@ impl Page {
             .floor()
             .clamp(10.0, 100.0) as usize;
         let before = positive_cursor(query.before.as_deref());
+        let after = before
+            .is_none()
+            .then(|| positive_cursor(query.after.as_deref()))
+            .flatten();
+        let order = if before.is_none() && after.is_some() {
+            SearchOrder::Asc
+        } else {
+            SearchOrder::Desc
+        };
         Self {
             limit,
-            after: before
-                .is_none()
-                .then(|| positive_cursor(query.after.as_deref()))
-                .flatten(),
+            after,
             before,
-            order: if before.is_some() {
-                SearchOrder::Desc
-            } else {
-                SearchOrder::Asc
-            },
+            order,
         }
     }
 }
@@ -2349,6 +2351,15 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Page::from_query(&query).limit, 100);
+        assert_eq!(
+            Page::from_query(&ListQuery::default()).order,
+            SearchOrder::Desc
+        );
+        let query = ListQuery {
+            after: Some("40".into()),
+            ..Default::default()
+        };
+        assert_eq!(Page::from_query(&query).order, SearchOrder::Asc);
     }
 
     #[test]

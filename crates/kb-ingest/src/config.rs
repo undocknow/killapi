@@ -82,7 +82,7 @@ impl Default for EsiConfig {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            max_pending: 200_000,
+            max_pending: 5_000_000,
             submit_max_items: 5000,
             submit_max_body_bytes: 1_048_576,
         }
