@@ -20,6 +20,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::io::{StreamReader, SyncIoBridge};
@@ -61,7 +62,7 @@ pub struct BackfillOptions {
     pub internal_token_env: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct AppendResponse {
     results: Vec<AppendResult>,
 }
@@ -140,13 +141,15 @@ async fn flush_store(
     }
     let body = batch.split().freeze();
     *frames = 0;
-    let response = client
-        .post("/internal/v1/append")
-        .header(header::USER_AGENT, user_agent)
-        .body(body)
-        .send()
-        .await
-        .context("post store append")?;
+    let response = get_with_retry(|| {
+        client
+            .post("/internal/v1/append")
+            .header(header::USER_AGENT, user_agent)
+            .body(body.clone())
+            .timeout(Duration::from_secs(300))
+    })
+    .await
+    .context("post store append")?;
     let response = ensure_success(response).await?;
     let response: AppendResponse = serde_json::from_slice(
         &body_bytes(response, APPEND_RESPONSE_LIMIT)
@@ -665,6 +668,71 @@ mod tests {
         );
 
         writer.shutdown().await.unwrap();
+        stop_tx.send(()).unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn live_store_retries_transient_append_failure() {
+        use axum::{
+            Json, Router,
+            extract::State,
+            http::StatusCode,
+            response::{IntoResponse, Response},
+            routing::{get, post},
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Clone)]
+        struct Flaky {
+            calls: Arc<AtomicUsize>,
+        }
+
+        async fn append(State(state): State<Flaky>) -> Response {
+            if state.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            Json(AppendResponse {
+                results: vec![AppendResult {
+                    status: "stored".into(),
+                    seq: Some(1),
+                    reason: None,
+                }],
+            })
+            .into_response()
+        }
+
+        let address = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route("/internal/v1/append", post(append))
+            .route("/internal/v1/state", get(|| async { StatusCode::OK }))
+            .with_state(Flaky {
+                calls: calls.clone(),
+            });
+        let listeners = Listeners(vec![format!("tcp:{address}").parse().unwrap()]);
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            serve_all(&listeners, app, async {
+                let _ = stop_rx.await;
+            })
+            .await
+            .unwrap();
+        });
+        let client = Client::new(&format!("http://{address}")).unwrap();
+        wait_store_ready(&client).await;
+
+        let mut output = FrameWriter::store(client, "retry-test".to_owned());
+        output
+            .write(live_frame(1, Bytes::from_static(b"body")))
+            .await
+            .unwrap();
+        output.finish().await.unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+
         stop_tx.send(()).unwrap();
         server.await.unwrap();
     }
