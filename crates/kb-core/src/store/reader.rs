@@ -267,7 +267,7 @@ impl Snapshot {
     }
 
     pub fn state(&self) -> Result<super::RemoteState, StoreError> {
-        self.refresh_tail()?;
+        // Reader::try_snapshot applies the normal polling refresh; the writer refreshes after each append group.
         let (records, max_id, unsealed_records) = {
             let head = self.head.read();
             let sealed_records = self.manifest.packs.iter().map(|pack| u64::from(pack.records)).sum::<u64>();

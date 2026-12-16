@@ -216,6 +216,58 @@ async fn append_commits_empty_queue_without_waiting_for_full_group() {
     writer_task.await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn state_and_events_remain_available_during_appends() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(&temp);
+    let store = Store::open(config.clone()).unwrap();
+    let (writer, writer_task) = WriterHandle::start(store);
+    let app = router(writer.clone(), InternalAuth { token: None }, 0);
+    let listeners = config.listen.clone();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        serve_all(&listeners, app, async {
+            let _ = stop_rx.await;
+        })
+        .await
+        .unwrap();
+    });
+    let base = format!("unix:{}", temp.path().join("store.sock").display());
+    let client = Client::new(&base).unwrap();
+    wait_ready(&client).await;
+
+    let writer_client = client.clone();
+    let appends = tokio::spawn(async move {
+        for batch in 0..16_u32 {
+            let response = append(
+                &writer_client,
+                append_batch(0x60001 + batch * 256, 256, 8 * 1024),
+            )
+            .await;
+            assert!(response.status().is_success());
+            response.bytes().await.unwrap();
+        }
+    });
+    for _ in 0..16 {
+        let response = client.get("/internal/v1/state").send().await.unwrap();
+        assert!(response.status().is_success());
+        response.bytes().await.unwrap();
+        let response = client
+            .get("/internal/v1/events?after_seq=0&limit=1")
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        response.bytes().await.unwrap();
+    }
+    appends.await.unwrap();
+
+    writer.shutdown().await.unwrap();
+    stop_tx.send(()).unwrap();
+    server.await.unwrap();
+    writer_task.await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disk_fence_is_json_503() {
     let temp = tempfile::tempdir().unwrap();

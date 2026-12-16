@@ -214,6 +214,18 @@ struct AppState {
     min_free_bytes: u64,
 }
 
+async fn store_io<T>(
+    operation: impl FnOnce() -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(|error| ApiError::internal(format!("store I/O task: {error}")))?
+        .map_err(api_store_error)
+}
+
 #[derive(Deserialize)]
 struct EventsQuery {
     #[serde(default)]
@@ -266,21 +278,22 @@ async fn formats(State(state): State<AppState>) -> Json<Vec<kb_core::store::Form
 }
 
 async fn state(State(state): State<AppState>) -> Result<Json<RemoteState>, ApiError> {
-    let snapshot = state
-        .writer
-        .reader
-        .try_snapshot()
-        .map_err(api_store_error)?;
-    let free_bytes = free_bytes(&state).map_err(api_store_error)?;
-    let mut remote = snapshot.state().map_err(api_store_error)?;
-    remote.free_bytes = free_bytes;
-    remote.formats = state
+    let reader = state.writer.reader.clone();
+    let formats = state
         .writer
         .formats
         .read()
         .expect("format registry lock")
         .formats()
         .to_vec();
+    let (mut remote, free) = store_io(move || {
+        let snapshot = reader.try_snapshot()?;
+        let free = free_bytes(&state)?;
+        Ok((snapshot.state()?, free))
+    })
+    .await?;
+    remote.free_bytes = free;
+    remote.formats = formats;
     Ok(Json(remote))
 }
 
@@ -289,11 +302,8 @@ async fn events(
     Query(query): Query<EventsQuery>,
 ) -> Result<Response, ApiError> {
     let limit = query.limit.min(5_000);
-    let events = state
-        .writer
-        .reader
-        .events_after(query.after_seq, limit)
-        .map_err(api_store_error)?;
+    let reader = state.writer.reader.clone();
+    let events = store_io(move || reader.events_after(query.after_seq, limit)).await?;
     let mut bytes = BytesMut::with_capacity(events.len() * kb_core::store::EVENT_RECORD_BYTES);
     for event in events {
         bytes.extend_from_slice(&event.encode());
@@ -306,11 +316,9 @@ async fn record(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id)?;
-    let record = state
-        .writer
-        .reader
-        .get(id)
-        .map_err(api_store_error)?
+    let reader = state.writer.reader.clone();
+    let record = store_io(move || reader.get(id))
+        .await?
         .ok_or_else(|| ApiError::not_found("killmail is not present"))?;
     let fmt_key = {
         let registry = state.writer.formats.read().expect("format registry lock");
@@ -328,12 +336,13 @@ async fn record_head(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id)?;
-    let snapshot = state
-        .writer
-        .reader
-        .try_snapshot()
-        .map_err(api_store_error)?;
-    if snapshot.has(id) {
+    let reader = state.writer.reader.clone();
+    let exists = store_io(move || {
+        let snapshot = reader.try_snapshot()?;
+        Ok(snapshot.has(id))
+    })
+    .await?;
+    if exists {
         Ok(StatusCode::OK.into_response())
     } else {
         Err(ApiError::not_found("killmail is not present"))
@@ -348,25 +357,27 @@ async fn pack_frames(
     let pack_no = pack
         .parse::<u32>()
         .map_err(|_| ApiError::bad_request("invalid pack number"))?;
-    let snapshot = state
-        .writer
-        .reader
-        .try_snapshot()
-        .map_err(api_store_error)?;
-    let chunk = snapshot
-        .pack_chunk(pack_no, query.after_id, query.max_bytes.unwrap_or(usize::MAX))
-        .map_err(api_store_error)?;
-    let registry = state.writer.formats.read().expect("format registry lock");
-    let mut bytes = BytesMut::new();
-    for record in chunk.records {
-        let format = registry
-            .get(record.fmt)
-            .ok_or_else(|| ApiError::internal("record format is absent"))?;
-        bytes.extend_from_slice(
-            &encode_append_frame(&record, &format.fmt_key()).map_err(api_store_error)?,
-        );
-    }
-    Ok(with_content_type(bytes.freeze(), EVENT_CONTENT_TYPE))
+    let reader = state.writer.reader.clone();
+    let formats = state.writer.formats.clone();
+    let bytes = store_io(move || {
+        let snapshot = reader.try_snapshot()?;
+        let chunk = snapshot.pack_chunk(
+            pack_no,
+            query.after_id,
+            query.max_bytes.unwrap_or(usize::MAX),
+        )?;
+        let registry = formats.read().expect("format registry lock");
+        let mut bytes = BytesMut::new();
+        for record in chunk.records {
+            let format = registry
+                .get(record.fmt)
+                .ok_or_else(|| StoreError::invalid("record format is absent"))?;
+            bytes.extend_from_slice(&encode_append_frame(&record, &format.fmt_key())?);
+        }
+        Ok(bytes.freeze())
+    })
+    .await?;
+    Ok(with_content_type(bytes, EVENT_CONTENT_TYPE))
 }
 
 async fn append(State(state): State<AppState>, request: Request) -> Result<Response, ApiError> {
@@ -392,7 +403,10 @@ async fn append(State(state): State<AppState>, request: Request) -> Result<Respo
             60,
         ));
     }
-    let frames = decode_append_frames(&body).map_err(ApiError::bad_request)?;
+    let frames = tokio::task::spawn_blocking(move || decode_append_frames(&body))
+        .await
+        .map_err(|error| ApiError::internal(format!("append decode task: {error}")))?
+        .map_err(ApiError::bad_request)?;
     let results = state.writer.append(frames).await.map_err(api_store_error)?;
     Ok(Json(AppendResponse { results }).into_response())
 }
