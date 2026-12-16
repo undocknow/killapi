@@ -1,13 +1,13 @@
 use crate::budget::TokenBuckets;
 use crate::config::Config;
-use crate::db::Database;
+use crate::db::{Database, LaneStats};
 use crate::worker::Accepted;
 use kb_core::http::{Client, InternalAuth};
 use kb_core::store::{LocalStore, ReaderOpts, RemoteStore, StoreError, StoreView};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Notify, mpsc};
 
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +47,7 @@ pub struct Ingest {
     pub(crate) notify: Notify,
     pub(crate) accepted_tx: mpsc::Sender<Accepted>,
     pub(crate) accepted_rx: Mutex<Option<mpsc::Receiver<Accepted>>>,
+    pub(crate) queue_cache: Mutex<Option<(Instant, Arc<Vec<LaneStats>>)>>,
 }
 
 impl Ingest {
@@ -82,6 +83,7 @@ impl Ingest {
             notify: Notify::new(),
             accepted_tx,
             accepted_rx: Mutex::new(Some(accepted_rx)),
+            queue_cache: Mutex::new(None),
         }))
     }
 
@@ -106,7 +108,10 @@ impl Ingest {
     }
 
     pub fn internal_auth(&self) -> anyhow::Result<InternalAuth> {
-        InternalAuth::from_env(&self.config.internal_token_env, &self.config.internal_listen)
+        InternalAuth::from_env(
+            &self.config.internal_token_env,
+            &self.config.internal_listen,
+        )
     }
 
     pub(crate) fn now_ms(&self) -> i64 {

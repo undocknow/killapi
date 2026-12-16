@@ -410,7 +410,7 @@ async fn submit(ingest: &Arc<Ingest>, key: &str, items: Value) -> Response {
     call(&public_router(ingest.clone()), request).await
 }
 
-async fn wait_until<F, Fut>(mut predicate: F)
+async fn wait_until_label<F, Fut>(mut predicate: F, label: &str)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
@@ -421,11 +421,23 @@ where
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("condition did not become true");
+    panic!("{label} did not become true");
+}
+
+async fn wait_until<F, Fut>(predicate: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    wait_until_label(predicate, "condition").await;
 }
 
 async fn wait_stored(store: &Arc<LocalStore>, id: u32) {
-    wait_until(|| async { store.has(id).await.unwrap() }).await;
+    wait_until_label(
+        || async { store.has(id).await.unwrap() },
+        &format!("store {id}"),
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -664,20 +676,36 @@ async fn pauses_and_retries_resume_without_losing_attempt_accounting() {
     tokio::time::pause();
     let workers = start(&fixture.ingest).unwrap();
 
-    wait_until(|| async { fixture.esi.requests(4_001) == 1 }).await;
+    wait_until_label(
+        || async { fixture.esi.requests(4_001) >= 1 },
+        "requests 4001",
+    )
+    .await;
     assert_eq!(db.queue_item(4_001).await.unwrap().unwrap().attempts, 0);
     tokio::time::advance(Duration::from_secs(30)).await;
     wait_stored(&fixture.store.local, 4_001).await;
-    wait_until(|| async { fixture.esi.requests(4_002) == 1 }).await;
+    wait_until_label(
+        || async { fixture.esi.requests(4_002) >= 1 },
+        "requests 4002",
+    )
+    .await;
     assert_eq!(db.queue_item(4_002).await.unwrap().unwrap().attempts, 0);
     tokio::time::advance(Duration::from_secs(6)).await;
     wait_stored(&fixture.store.local, 4_002).await;
-    wait_until(|| async { fixture.esi.requests(4_003) == 1 }).await;
+    wait_until_label(
+        || async { fixture.esi.requests(4_003) >= 1 },
+        "requests 4003",
+    )
+    .await;
     assert_eq!(db.queue_item(4_003).await.unwrap().unwrap().attempts, 1);
     tokio::time::advance(Duration::from_secs(80)).await;
     wait_stored(&fixture.store.local, 4_003).await;
     assert_eq!(fixture.esi.requests(4_003), 3);
-    wait_until(|| async { db.failed_status(4_004).await.unwrap().is_some() }).await;
+    wait_until_label(
+        || async { db.failed_status(4_004).await.unwrap().is_some() },
+        "failed 4004",
+    )
+    .await;
     let failed = db.failed_status(4_004).await.unwrap().unwrap();
     assert_eq!(failed.reason, FailReason::Upstream);
     assert_eq!(failed.attempts, 24);

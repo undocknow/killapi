@@ -63,7 +63,7 @@ The base is `/api`, without a version segment. `GET /api` returns the local meta
 - `POST /api/killmails/search`
 - `GET /api/history`, `/api/history/latest`, `/api/history/{date}`
 
-List limits clamp to 10–100. `after` walks ascending by killmail ID; `before` walks descending and takes precedence. Search filters support the documented time window, entity/location lists, and three-category limit. History uses UTC dates and the latest 10,000 records.
+List limits clamp to 10–100. Uncursored lists return newest-first, intentionally differing from the Go reference's ascending default. `after` walks ascending by killmail ID; `before` walks descending and takes precedence. Search filters support the documented time window, entity/location lists, and three-category limit. History uses UTC dates and the latest 10,000 records.
 
 Supported list types include `latest`, security bands, `wspace`, `abyssal`, `pochven`, `solo`, `npc`, `big`, `5b`, `10b`, ship classes, `capitals`, `supercarriers`, `titans`, `freighters`, `citadels`, `t1`, `t2`, `t3`, and `faction`.
 

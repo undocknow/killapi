@@ -256,6 +256,11 @@ impl Database {
             return Ok(Vec::new());
         }
         let mut tx = self.pool.begin().await.expect("SQLite transaction");
+        let pending = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM queue")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("count queue depth");
+        let mut remaining = (self.max_pending as i64 - pending).max(0);
         let mut outcomes = Vec::with_capacity(items.len());
         for (id, hash) in items {
             let existing: Option<i64> = sqlx::query_scalar("SELECT 1 FROM queue WHERE id = ?")
@@ -267,9 +272,13 @@ impl Database {
                 outcomes.push(EnqueueOutcome::Pending);
                 continue;
             }
+            if remaining == 0 {
+                tx.rollback().await.expect("rollback full batch");
+                return Err(EnqueueError::Full);
+            }
             let inserted = sqlx::query(
                 "INSERT INTO queue (id, lane, not_before_ms, hash, attempts, source, principal, enqueued_at_ms)
-                 SELECT ?, ?, ?, ?, 0, ?, ?, ? WHERE (SELECT COUNT(*) FROM queue) < ?",
+                 VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
             )
             .bind(*id as i64)
             .bind(source.lane())
@@ -278,7 +287,6 @@ impl Database {
             .bind(source as i64)
             .bind(principal)
             .bind(now_ms)
-            .bind(self.max_pending as i64)
             .execute(&mut *tx)
             .await
             .expect("insert queue row");
@@ -296,6 +304,7 @@ impl Database {
                 tx.rollback().await.expect("rollback full batch");
                 return Err(EnqueueError::Full);
             }
+            remaining -= 1;
             sqlx::query("DELETE FROM failed WHERE id = ?")
                 .bind(*id as i64)
                 .execute(&mut *tx)

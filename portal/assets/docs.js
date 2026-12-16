@@ -128,7 +128,7 @@ window.KILLAPI_DOCS = {
   evekill: [
     {
       id: "evekill-list", method: "GET", path: "/api/killmails?limit=10", title: "EVE-KILL killmails",
-      description: "List summaries with nullable SDE enrichment and cursor pagination.",
+      description: "List newest-first summaries with nullable SDE enrichment and cursor pagination. `before` descends and `after` ascends.",
       auth: "None", response: "Paginated killmail summaries",
       params: [["limit", "10–100; values outside the range are clamped."], ["before", "Exclusive killmail ID cursor."], ["after", "Exclusive killmail ID cursor."]]
     },

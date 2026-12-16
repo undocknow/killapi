@@ -15,7 +15,10 @@ use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 pub fn public_router(ingest: Arc<Ingest>) -> Router {
     Router::new()
@@ -489,7 +492,21 @@ fn parse_key_hash(value: &str) -> Result<[u8; 32], ApiError> {
 
 async fn queue_stats(State(ingest): State<Arc<Ingest>>) -> Result<Response, ApiError> {
     let now = ingest.now_ms();
-    let lanes = ingest.db.lane_stats(now).await.map_err(database_error)?;
+    let cached = {
+        let cache = ingest.queue_cache.lock().expect("queue stats cache");
+        cache
+            .as_ref()
+            .filter(|(updated, _)| updated.elapsed() < Duration::from_secs(5))
+            .map(|(_, lanes)| lanes.clone())
+    };
+    let lanes = if let Some(lanes) = cached {
+        lanes
+    } else {
+        let lanes = Arc::new(ingest.db.lane_stats(now).await.map_err(database_error)?);
+        let mut cache = ingest.queue_cache.lock().expect("queue stats cache");
+        *cache = Some((Instant::now(), lanes.clone()));
+        lanes
+    };
     let pending = lanes.iter().map(|lane| lane.depth).sum::<u64>();
     let budget = ingest.budget.snapshot(now);
     let mut response = Json(json!({
