@@ -494,14 +494,21 @@ fn faction_filter(raw: Option<&str>) -> Vec<u64> {
 }
 
 fn item_type_filter(raw: Option<&str>) -> Result<Vec<u64>, ApiError> {
-    let Some(raw) = raw else { return Ok(Vec::new()) };
-    raw.split(',').map(|value| parse_id(value).map(u64::from)).collect()
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    raw.split(',')
+        .map(|value| parse_id(value).map(u64::from))
+        .collect()
 }
 
 fn item_type_matches(record: &CompatRecord, item_types: &[u64]) -> bool {
-    item_types.is_empty() || record.extracted.items.iter().any(|item| {
-        item.item_type.is_some_and(|id| item_types.contains(&id))
-    })
+    item_types.is_empty()
+        || record
+            .extracted
+            .items
+            .iter()
+            .any(|item| item.item_type.is_some_and(|id| item_types.contains(&id)))
 }
 
 async fn killmails(
