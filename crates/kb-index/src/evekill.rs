@@ -1,6 +1,6 @@
 use crate::{
     compat::{scan, store_error},
-    search::{Role, SearchOrder, SearchParams},
+    search::{RawSearchParams, Role, SearchOrder, SearchParams},
     server::AppState,
 };
 use axum::{
@@ -264,6 +264,16 @@ struct ListQuery {
     before: Option<String>,
     #[serde(rename = "victimFactions")]
     victim_factions: Option<String>,
+    character: Option<String>,
+    corporation: Option<String>,
+    alliance: Option<String>,
+    faction: Option<String>,
+    ship_type: Option<String>,
+    ship_group: Option<String>,
+    system: Option<String>,
+    constellation: Option<String>,
+    region: Option<String>,
+    item_type: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -483,6 +493,17 @@ fn faction_filter(raw: Option<&str>) -> Vec<u64> {
     output
 }
 
+fn item_type_filter(raw: Option<&str>) -> Result<Vec<u64>, ApiError> {
+    let Some(raw) = raw else { return Ok(Vec::new()) };
+    raw.split(',').map(|value| parse_id(value).map(u64::from)).collect()
+}
+
+fn item_type_matches(record: &CompatRecord, item_types: &[u64]) -> bool {
+    item_types.is_empty() || record.extracted.items.iter().any(|item| {
+        item.item_type.is_some_and(|id| item_types.contains(&id))
+    })
+}
+
 async fn killmails(
     State(state): State<AppState>,
     query: Result<Query<ListQuery>, QueryRejection>,
@@ -492,13 +513,31 @@ async fn killmails(
     let page = Page::from_query(&query);
     let kind = query.kind.as_deref().unwrap_or("latest").to_owned();
     let factions = faction_filter(query.victim_factions.as_deref());
-    let mut params = SearchParams::default();
+    let item_types = item_type_filter(query.item_type.as_deref())?;
+    let mut params = SearchParams::from_raw(
+        RawSearchParams {
+            character: query.character.clone(),
+            corporation: query.corporation.clone(),
+            alliance: query.alliance.clone(),
+            faction: query.faction.clone(),
+            ship_type: query.ship_type.clone(),
+            ship_group: query.ship_group.clone(),
+            system: query.system.clone(),
+            constellation: query.constellation.clone(),
+            region: query.region.clone(),
+            limit: Some(page.limit),
+            ..Default::default()
+        },
+        None,
+        state.max_limit,
+    )
+    .map_err(|error| bad_request(error.message))?;
     if !factions.is_empty() {
         params.faction = factions;
         params.role = Role::Victim;
     }
     let records = page_records(&state, params, page, |record| {
-        matches_type(state.compat.dims(), &kind, record)
+        matches_type(state.compat.dims(), &kind, record) && item_type_matches(record, &item_types)
     })
     .await?;
     let data = records
@@ -2303,6 +2342,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Page::from_query(&query).limit, 100);
+    }
+
+    #[test]
+    fn item_type_filter_matches_killmail_items() {
+        let record = test_record();
+        assert!(item_type_matches(&record, &[100]));
+        assert!(item_type_matches(&record, &[101, 102]));
+        assert!(!item_type_matches(&record, &[103]));
+        assert!(item_type_matches(&record, &[]));
+        assert_eq!(item_type_filter(Some("100,102")).unwrap(), vec![100, 102]);
+        assert!(item_type_filter(Some("invalid")).is_err());
     }
 
     #[test]

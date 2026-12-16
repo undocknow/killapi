@@ -458,6 +458,31 @@ async fn routes_return_summary_json_and_aliases_override_query() {
 }
 
 #[tokio::test]
+async fn evekill_list_filters_apply_to_compat_route() {
+    let pairs: Vec<_> = (1..=5).map(generated).collect();
+    let first = &pairs[0].1;
+    let character = first.victim.character.unwrap();
+    let ship_type = first.victim.ship_type;
+    let system = first.system;
+    let item_type = first.items[0].item_type.unwrap();
+    let records = pairs.iter().map(|(record, _)| record.clone()).collect();
+    let (temp, store) = store_with_records(records);
+    let etl = Etl::open(config(&temp, &temp.path().join("store")), store, Arc::new(Dims::default())).unwrap();
+    etl.bulk().await.unwrap();
+    let app = kb_index::router(etl, 200);
+    let base_query = format!("character={character}&ship_type={ship_type}&system={system}&limit=50");
+    let query = format!("{base_query}&item_type={item_type}");
+    let response = app.clone().oneshot(Request::builder().uri(format!("/api/killmails?{query}")).body(axum::body::Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(!body["data"].as_array().unwrap().is_empty());
+    let response = app.oneshot(Request::builder().uri(format!("/api/killmails?{base_query}&item_type=999999")).body(axum::body::Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(body["data"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn packref_replay_is_idempotent() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("store");
