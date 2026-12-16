@@ -382,6 +382,7 @@ impl Store {
         &mut self,
         batches: Vec<Vec<ParsedFrame>>,
     ) -> Result<Vec<Vec<AppendResult>>, StoreError> {
+        self.reader.refresh_now()?;
         let mut output = Vec::with_capacity(batches.len());
         let mut known = HashMap::<u32, Hash20>::new();
         let mut stored = Vec::<Record>::new();
@@ -398,7 +399,7 @@ impl Store {
                 let existing = match known.get(&frame.id) {
                     Some(hash) => Some(*hash),
                     None => {
-                        let record = self.reader.get(frame.id)?;
+                        let record = self.reader.get_current(frame.id)?;
                         if let Some(record) = &record {
                             known.insert(frame.id, record.hash);
                         }

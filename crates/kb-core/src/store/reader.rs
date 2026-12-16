@@ -303,7 +303,7 @@ impl Snapshot {
         self.block_cache.get(&key).and_then(|block| block.get(id))
     }
 
-    pub fn get(&self, id: u32) -> Result<Option<Record>, StoreError> {
+    pub fn get_current(&self, id: u32) -> Result<Option<Record>, StoreError> {
         if let Some(pack) = self.packs.get(&(id >> 16)).filter(|pack| pack.has(id)) {
             let slot = ((id >> 8) & 0xff) as usize;
             let key = BlockKey { pack: pack.pack_no(), generation: pack.generation(), slot: slot as u8 };
@@ -315,16 +315,19 @@ impl Snapshot {
                 .map_err(|error: Arc<StoreError>| (*error).clone())?;
             return block.get(id).map(Some).ok_or_else(|| StoreError::integrity("pack bitmap set but block lacks id"));
         }
-        let mut location = self.head.read().get(&id).copied();
-        if location.is_none() {
-            // Event files are read directly and can be newer than the 200 ms journal poll.
-            self.refresh_tail()?;
-            location = self.head.read().get(&id).copied();
-        }
-        if let Some(location) = location {
+        if let Some(location) = self.head.read().get(&id).copied() {
             return self.read_head(id, location).map(Some);
         }
         Ok(None)
+    }
+
+    pub fn get(&self, id: u32) -> Result<Option<Record>, StoreError> {
+        if let Some(record) = self.get_current(id)? {
+            return Ok(Some(record));
+        }
+        // Event files are read directly and can be newer than the 200 ms journal poll.
+        self.refresh_tail()?;
+        self.get_current(id)
     }
 
     fn read_head(&self, id: u32, location: HeadLocation) -> Result<Record, StoreError> {
@@ -667,6 +670,10 @@ impl Reader {
     pub fn has(&self, id: u32) -> bool {
         let _ = self.refresh();
         self.current.load().has(id)
+    }
+
+    pub fn get_current(&self, id: u32) -> Result<Option<Record>, StoreError> {
+        self.current.load().get_current(id)
     }
 
     pub fn get(&self, id: u32) -> Result<Option<Record>, StoreError> {
