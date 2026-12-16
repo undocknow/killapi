@@ -444,6 +444,7 @@ impl Store {
             return Ok(output);
         }
         let first_seq = self.events.next_seq();
+        let old_files = (self.journal.first_seq(), self.events.first_seq());
         if self.journal.next_seq() != first_seq {
             self.journal.roll(first_seq, now())?;
         }
@@ -460,7 +461,6 @@ impl Store {
             .iter()
             .map(|value| Event::record(value.seq, &value.record))
             .collect();
-        let old_files = (self.journal.first_seq(), self.events.first_seq());
         let journal_entries = self.journal.append_group(&journal_records, now(), true)?;
         self.events.append_group(&events, false)?;
         sync_file_metadata(&self.paths, &mut self.manifest, &self.journal, &self.events)?;

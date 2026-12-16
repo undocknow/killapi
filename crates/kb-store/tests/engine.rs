@@ -298,6 +298,26 @@ fn seal_batches_large_unsealed_groups() {
 }
 
 #[test]
+fn first_roll_persists_manifest_for_independent_reader() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(config(&temp)).unwrap();
+    store.import(frame(1, 1, b"seed").as_ref()).unwrap();
+    store
+        .append_batch(vec![frames(&[(0x10002, 2, b"new")])])
+        .unwrap();
+
+    let reader = kb_core::store::Reader::open_with_paths(
+        store.paths().clone(),
+        kb_core::store::ReaderOpts::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        reader.get(0x10002).unwrap().unwrap().body,
+        Bytes::from_static(b"new")
+    );
+}
+
+#[test]
 fn concurrent_roll_and_get_preserves_acknowledged_ids() {
     let temp = tempfile::tempdir().unwrap();
     let mut config = config(&temp);
