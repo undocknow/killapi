@@ -270,6 +270,34 @@ fn seal_combines_multiple_closed_journals() {
 }
 
 #[test]
+fn seal_batches_large_unsealed_groups() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = config(&temp);
+    config.journal_roll_bytes = 8 * 1024 * 1024;
+    let mut store = Store::open(config).unwrap();
+    let body = Bytes::from(vec![7; 2 * 1024 * 1024]);
+    for id in 0x10001..=0x10046 {
+        store.append_batch(vec![frames(&[(id, 1, &body)])]).unwrap();
+    }
+    store.seal_now().unwrap();
+
+    let snapshot = store.reader().try_snapshot().unwrap();
+    assert!(
+        snapshot
+            .manifest()
+            .journals
+            .iter()
+            .filter(|meta| meta.closed)
+            .all(|meta| meta.sealed)
+    );
+    assert_eq!(store.high_seq(), 70);
+    for id in 0x10001..=0x10046 {
+        assert_eq!(store.reader().get(id).unwrap().unwrap().body, body);
+    }
+    assert!(verify(&store).ok);
+}
+
+#[test]
 fn concurrent_roll_and_get_preserves_acknowledged_ids() {
     let temp = tempfile::tempdir().unwrap();
     let mut config = config(&temp);

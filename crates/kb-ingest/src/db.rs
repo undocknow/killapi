@@ -211,9 +211,9 @@ impl Database {
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(30));
         let pool = SqlitePoolOptions::new()
-            .max_connections(1)
+            .max_connections(4)
             // Paused clocks can advance 200 seconds while the SQLite blocking
-            // worker and test/worker tasks share the single connection.
+            // worker and test/worker tasks share pooled connections.
             .acquire_timeout(Duration::from_secs(300))
             .connect_with(options)
             .await?;
@@ -255,7 +255,11 @@ impl Database {
         if items.is_empty() {
             return Ok(Vec::new());
         }
-        let mut tx = self.pool.begin().await.expect("SQLite transaction");
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .expect("SQLite transaction");
         let pending = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM queue")
             .fetch_one(&mut *tx)
             .await
@@ -263,21 +267,8 @@ impl Database {
         let mut remaining = (self.max_pending as i64 - pending).max(0);
         let mut outcomes = Vec::with_capacity(items.len());
         for (id, hash) in items {
-            let existing: Option<i64> = sqlx::query_scalar("SELECT 1 FROM queue WHERE id = ?")
-                .bind(*id as i64)
-                .fetch_optional(&mut *tx)
-                .await
-                .expect("query pending queue row");
-            if existing.is_some() {
-                outcomes.push(EnqueueOutcome::Pending);
-                continue;
-            }
-            if remaining == 0 {
-                tx.rollback().await.expect("rollback full batch");
-                return Err(EnqueueError::Full);
-            }
             let inserted = sqlx::query(
-                "INSERT INTO queue (id, lane, not_before_ms, hash, attempts, source, principal, enqueued_at_ms)
+                "INSERT OR IGNORE INTO queue (id, lane, not_before_ms, hash, attempts, source, principal, enqueued_at_ms)
                  VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
             )
             .bind(*id as i64)
@@ -291,16 +282,10 @@ impl Database {
             .await
             .expect("insert queue row");
             if inserted.rows_affected() == 0 {
-                let pending = sqlx::query_scalar::<_, i64>("SELECT 1 FROM queue WHERE id = ?")
-                    .bind(*id as i64)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .expect("recheck pending queue row")
-                    .is_some();
-                if pending {
-                    outcomes.push(EnqueueOutcome::Pending);
-                    continue;
-                }
+                outcomes.push(EnqueueOutcome::Pending);
+                continue;
+            }
+            if remaining == 0 {
                 tx.rollback().await.expect("rollback full batch");
                 return Err(EnqueueError::Full);
             }

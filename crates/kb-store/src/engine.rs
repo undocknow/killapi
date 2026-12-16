@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime};
 
 pub const MAX_APPEND_FRAMES: usize = 1_000;
 pub const MAX_APPEND_BYTES: usize = 32 * 1024 * 1024;
+const SEAL_BATCH_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct ParsedFrame {
@@ -511,7 +512,13 @@ impl Store {
         let mut groups = BTreeMap::<u32, Vec<Record>>::new();
         let mut sealed_files = Vec::with_capacity(candidates.len());
         let mut sealed_seq = self.manifest.sealed_seq;
+        let mut batch_bytes = 0_u64;
         for meta in candidates {
+            if batch_bytes > 0 && batch_bytes.saturating_add(meta.size) > SEAL_BATCH_BYTES {
+                self.seal_batch(std::mem::take(&mut groups), &sealed_files, sealed_seq)?;
+                sealed_files.clear();
+                batch_bytes = 0;
+            }
             let path = journal_path(&self.paths, meta.first_seq);
             let scan = scan_journal(&path)?;
             if scan.error.is_some()
@@ -538,12 +545,25 @@ impl Store {
                     .map_or(meta.first_seq.saturating_sub(1), |entry| entry.seq),
             );
             sealed_files.push((meta.first_seq, path));
+            batch_bytes = batch_bytes.saturating_add(meta.size);
         }
+        self.seal_batch(groups, &sealed_files, sealed_seq)?;
+        self.reader.refresh_now()?;
+        self.collect_garbage()?;
+        Ok(())
+    }
+
+    fn seal_batch(
+        &mut self,
+        groups: BTreeMap<u32, Vec<Record>>,
+        sealed_files: &[(u64, PathBuf)],
+        sealed_seq: u64,
+    ) -> Result<(), StoreError> {
         for build in self.build_groups(groups)? {
             replace_pack_meta(&mut self.manifest, build.meta.clone());
         }
         self.manifest.sealed_seq = self.manifest.sealed_seq.max(sealed_seq);
-        for (first_seq, _) in &sealed_files {
+        for (first_seq, _) in sealed_files {
             if let Some(current) = self
                 .manifest
                 .journals
@@ -557,13 +577,11 @@ impl Store {
             self.persist_changes()?;
         }
         for (_, path) in sealed_files {
-            File::open(&path)
+            File::open(path)
                 .and_then(|file| file.set_modified(SystemTime::now()))
-                .map_err(|e| StoreError::io_at(&path, e))?;
+                .map_err(|e| StoreError::io_at(path, e))?;
             metrics::counter!("kb_store_sealed_journals_total").increment(1);
         }
-        self.reader.refresh_now()?;
-        self.collect_garbage()?;
         Ok(())
     }
 
