@@ -13,7 +13,7 @@ use axum::{
 };
 use kb_core::{
     compat::{CompatRecord, Space as CompatSpace},
-    http::{ApiError, CacheControl},
+    http::{ApiError, CacheControl, open_cors},
     time::{parse_esi_time, rfc3339},
 };
 use serde_json::{Map, Value, json};
@@ -22,7 +22,6 @@ use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tower_http::cors::CorsLayer;
 
 const PAGE_SIZE: usize = 200;
 const WITHHOLD_SECONDS: u32 = 300;
@@ -47,7 +46,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/history/raw/{date}/", get(history_raw))
         .route("/cache/bypass/healthcheck", get(health))
         .route("/cache/bypass/healthcheck/", get(health))
-        .layer(CorsLayer::permissive())
+        .layer(open_cors())
 }
 
 async fn search_root(State(state): State<AppState>, query: RawQuery) -> Result<Response, ApiError> {

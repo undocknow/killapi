@@ -9,7 +9,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use kb_core::http::{ApiError, CacheControl};
+use kb_core::http::{ApiError, CacheControl, open_cors};
 use rand::RngCore as _;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -29,15 +29,19 @@ pub fn router(service: Arc<Esi>) -> Router {
             delete(remove_authorization),
         )
         .layer(
-            tower_http::cors::CorsLayer::very_permissive().expose_headers([
-                header::CONTENT_TYPE,
-                header::CACHE_CONTROL,
-                header::SET_COOKIE,
-                header::LOCATION,
-                header::LINK,
-                header::RETRY_AFTER,
-                header::ETAG,
-            ]),
+            open_cors()
+                .allow_credentials(true)
+                .allow_origin(tower_http::cors::AllowOrigin::mirror_request())
+                .allow_methods(tower_http::cors::AllowMethods::mirror_request())
+                .allow_headers(tower_http::cors::AllowHeaders::mirror_request())
+                .expose_headers([
+                    header::CONTENT_TYPE,
+                    header::CACHE_CONTROL,
+                    header::LOCATION,
+                    header::LINK,
+                    header::RETRY_AFTER,
+                    header::ETAG,
+                ]),
         )
         .with_state(service)
 }

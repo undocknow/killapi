@@ -13,13 +13,12 @@ use axum::{
     routing::get,
 };
 use kb_core::http::{
-    ApiError, CacheControl, metrics_recorder, serve_all, serve_metrics, shutdown_signal,
+    ApiError, CacheControl, metrics_recorder, open_cors, serve_all, serve_metrics, shutdown_signal,
 };
 use kb_core::store::{LocalStore, ReaderOpts, RemoteStore, StoreError, StoreView};
 use moka::sync::Cache;
 use serde_json::Value as JsonValue;
 use std::{collections::BTreeMap, hash::Hash, path::PathBuf, sync::Arc, time::Duration};
-use tower_http::cors::CorsLayer;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 struct CacheKey {
@@ -112,7 +111,7 @@ pub fn router(schema: GraphqlSchema, cache_ttl_secs: u64) -> Router {
             "/graphql",
             get(graphql).post(graphql).options(cors_preflight),
         )
-        .route_layer(CorsLayer::permissive());
+        .route_layer(open_cors());
     public
         .fallback(|| async {
             ApiError::not_found("route not found").with_cache_control(CacheControl::no_store())
@@ -125,7 +124,7 @@ pub fn router(schema: GraphqlSchema, cache_ttl_secs: u64) -> Router {
             )
             .with_cache_control(CacheControl::no_store())
         })
-        .layer(CorsLayer::permissive())
+        .layer(open_cors())
         .with_state(AppState {
             schema,
             cache,

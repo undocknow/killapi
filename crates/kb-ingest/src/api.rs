@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
-use kb_core::http::{ApiError, CacheControl, InternalAuth, require_internal};
+use kb_core::http::{ApiError, CacheControl, InternalAuth, open_cors, require_internal};
 use kb_core::ids::{Hash20, KillId};
 use kb_core::store::StoreError;
 use rand::Rng as _;
@@ -30,7 +30,7 @@ pub fn public_router(ingest: Arc<Ingest>) -> Router {
                 "method not allowed",
             )
         })
-        .layer(tower_http::cors::CorsLayer::permissive())
+        .layer(open_cors())
         .with_state(ingest)
 }
 

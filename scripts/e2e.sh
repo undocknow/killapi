@@ -879,6 +879,14 @@ for path in /v1/killmails/batch /graphql /v1/submissions /socket.io/ /auth/me; d
     tr -d '\r' <"$ROOT/cors-service.headers" | grep -Eq '^access-control-allow-headers: (\*|.*x-killboard-test)' || \
         die "missing custom CORS headers for $path"
 done
+curl -fsS -X OPTIONS -H 'Origin: https://killboard.pages.dev' \
+    -H 'Access-Control-Request-Method: POST' \
+    -H 'Access-Control-Request-Headers: authorization,content-type' \
+    -D "$ROOT/cors-authorization.headers" "$A_URL/v1/submissions" -o "$ROOT/cors-authorization.txt"
+tr -d '\r' <"$ROOT/cors-authorization.headers" | grep -qi '^access-control-allow-headers: .*authorization' || \
+    die "Authorization preflight is not allowed"
+tr -d '\r' <"$ROOT/cors-authorization.headers" | grep -qix 'access-control-max-age: 3600' || \
+    die "CORS preflight cache is not one hour"
 curl -fsS "$A_URL/api/killmails/$SUBMIT_ID/esi" -o "$ROOT/compat-eve-esi.json"
 jq -e --argjson id "$SUBMIT_ID" --arg hash "$(cat "$ROOT/control/$SUBMIT_ID.hash")" \
     '.killmail_id == $id and .killmail_hash == $hash' "$ROOT/compat-eve-esi.json" >/dev/null || \

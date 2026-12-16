@@ -14,11 +14,13 @@ use axum::{
 use kb_core::{
     compat::CompatBuilder,
     dims::Dims,
-    http::{ApiError, CacheControl, metrics_recorder, serve_all, serve_metrics, shutdown_signal},
+    http::{
+        ApiError, CacheControl, metrics_recorder, open_cors, serve_all, serve_metrics,
+        shutdown_signal,
+    },
     store::StoreView,
 };
 use std::sync::Arc;
-use tower_http::cors::CorsLayer;
 
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -26,10 +28,6 @@ pub(crate) struct AppState {
     pub(crate) store: Arc<dyn StoreView>,
     pub(crate) compat: CompatBuilder,
     pub(crate) max_limit: usize,
-}
-
-fn compatibility_cors() -> CorsLayer {
-    CorsLayer::permissive()
 }
 
 pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
@@ -64,7 +62,7 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
             "/v1/regions/{id}/killmails",
             get(region).options(cors_preflight),
         )
-        .route_layer(CorsLayer::permissive());
+        .route_layer(open_cors());
     let api_options = Router::new()
         .route("/api", options(cors_preflight))
         .route("/api/{*modifiers}", options(cors_preflight));
@@ -84,7 +82,7 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
                 "method not allowed",
             )
         })
-        .layer(compatibility_cors())
+        .layer(open_cors())
         .with_state(AppState {
             etl,
             store,

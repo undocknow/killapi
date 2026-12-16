@@ -10,6 +10,7 @@ use axum::{
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use serde::{Deserialize, Deserializer, Serialize};
+use socket2::{Domain, Protocol, Socket, Type};
 use std::{
     fmt,
     future::Future,
@@ -20,9 +21,20 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use socket2::{Domain, Protocol, Socket, Type};
-use tokio::{net::{TcpListener, UnixListener}, task::JoinHandle};
-use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
+use tokio::{
+    net::{TcpListener, UnixListener},
+    task::JoinHandle,
+};
+use tower_http::{
+    cors::{AllowHeaders, CorsLayer},
+    request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer},
+};
+
+pub fn open_cors() -> CorsLayer {
+    CorsLayer::permissive()
+        .allow_headers(AllowHeaders::mirror_request())
+        .max_age(Duration::from_secs(3600))
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ListenSpec {
@@ -40,9 +52,13 @@ impl FromStr for ListenSpec {
             }
             Ok(Self::Unix(PathBuf::from(path)))
         } else if let Some(addr) = value.strip_prefix("tcp:") {
-            addr.parse().map(Self::Tcp).map_err(|e| format!("invalid TCP listener {addr}: {e}"))
+            addr.parse()
+                .map(Self::Tcp)
+                .map_err(|e| format!("invalid TCP listener {addr}: {e}"))
         } else {
-            Err(format!("listener must start with unix: or tcp:, got {value}"))
+            Err(format!(
+                "listener must start with unix: or tcp:, got {value}"
+            ))
         }
     }
 }
@@ -83,8 +99,16 @@ pub struct InternalAuth {
 
 impl InternalAuth {
     pub fn from_env(variable: &str, listeners: &Listeners) -> anyhow::Result<Self> {
-        let token = std::env::var(variable).ok().filter(|value| !value.is_empty()).map(Arc::from);
-        if listeners.0.iter().any(|listener| matches!(listener, ListenSpec::Tcp(_))) && token.is_none() {
+        let token = std::env::var(variable)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .map(Arc::from);
+        if listeners
+            .0
+            .iter()
+            .any(|listener| matches!(listener, ListenSpec::Tcp(_)))
+            && token.is_none()
+        {
             anyhow::bail!("{variable} must be set when an internal TCP listener is configured");
         }
         Ok(Self { token })
@@ -100,11 +124,19 @@ pub async fn require_internal(
         return next.run(request).await;
     }
     let expected = auth.token.as_deref().map(|token| format!("Bearer {token}"));
-    let supplied = request.headers().get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
+    let supplied = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
     if expected.is_some() && supplied == expected.as_deref() {
         next.run(request).await
     } else {
-        ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", "invalid internal bearer token").into_response()
+        ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "invalid internal bearer token",
+        )
+        .into_response()
     }
 }
 
@@ -126,7 +158,10 @@ impl ApiError {
     pub fn new(status: StatusCode, code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             status,
-            body: ErrorBody { error: code.into(), message: message.into() },
+            body: ErrorBody {
+                error: code.into(),
+                message: message.into(),
+            },
             retry_after: None,
             cache_control: None,
         }
@@ -145,7 +180,8 @@ impl ApiError {
     }
 
     pub fn unavailable(message: impl Into<String>, retry_after: u64) -> Self {
-        Self::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", message).with_retry_after(retry_after)
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", message)
+            .with_retry_after(retry_after)
     }
 
     pub fn with_retry_after(mut self, seconds: u64) -> Self {
@@ -168,7 +204,9 @@ impl IntoResponse for ApiError {
             }
         }
         if let Some(cache_control) = self.cache_control {
-            response.headers_mut().insert(header::CACHE_CONTROL, cache_control.header_value());
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, cache_control.header_value());
         }
         response
     }
@@ -221,11 +259,7 @@ fn bind_tcp(addr: SocketAddr) -> anyhow::Result<TcpListener> {
     Ok(TcpListener::from_std(listener)?)
 }
 
-pub async fn serve_all<F>(
-    listeners: &Listeners,
-    app: Router,
-    shutdown: F,
-) -> anyhow::Result<()>
+pub async fn serve_all<F>(listeners: &Listeners, app: Router, shutdown: F) -> anyhow::Result<()>
 where
     F: Future<Output = ()> + Send + 'static,
 {
@@ -292,8 +326,9 @@ fn prepare_unix_socket(path: &Path) -> anyhow::Result<()> {
 pub async fn shutdown_signal() {
     #[cfg(unix)]
     {
-        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("install SIGTERM handler");
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("install SIGTERM handler");
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             _ = terminate.recv() => {}
@@ -309,23 +344,39 @@ pub fn metrics_recorder() -> anyhow::Result<PrometheusHandle> {
         .map_err(Into::into)
 }
 
-pub async fn serve_metrics<F>(addr: SocketAddr, handle: PrometheusHandle, shutdown: F) -> anyhow::Result<()>
+pub async fn serve_metrics<F>(
+    addr: SocketAddr,
+    handle: PrometheusHandle,
+    shutdown: F,
+) -> anyhow::Result<()>
 where
     F: Future<Output = ()> + Send + 'static,
 {
     let listener = TcpListener::bind(addr).await?;
-    let app = Router::new().route("/metrics", get(move || {
-        let handle = handle.clone();
-        async move { handle.render() }
-    }));
-    axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
+    let app = Router::new().route(
+        "/metrics",
+        get(move || {
+            let handle = handle.clone();
+            async move { handle.render() }
+        }),
+    );
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await?;
     Ok(())
 }
 
 #[derive(Clone)]
 pub enum Client {
-    Http { client: reqwest::Client, base_url: Arc<str>, token: Option<Arc<str>> },
-    Unix { client: reqwest::Client, token: Option<Arc<str>> },
+    Http {
+        client: reqwest::Client,
+        base_url: Arc<str>,
+        token: Option<Arc<str>>,
+    },
+    Unix {
+        client: reqwest::Client,
+        token: Option<Arc<str>>,
+    },
 }
 
 impl Client {
@@ -336,7 +387,10 @@ impl Client {
     pub fn with_token(base_url: &str, token: Option<Arc<str>>) -> anyhow::Result<Self> {
         let builder = reqwest::Client::builder().timeout(Duration::from_secs(60));
         if let Some(path) = base_url.strip_prefix("unix:") {
-            Ok(Self::Unix { client: builder.unix_socket(path).build()?, token })
+            Ok(Self::Unix {
+                client: builder.unix_socket(path).build()?,
+                token,
+            })
         } else if base_url.starts_with("http://") || base_url.starts_with("https://") {
             Ok(Self::Http {
                 client: builder.build()?,
@@ -350,13 +404,18 @@ impl Client {
 
     pub fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         let builder = match self {
-            Self::Http { client, base_url, .. } => client.request(method, format!("{base_url}{path}")),
+            Self::Http {
+                client, base_url, ..
+            } => client.request(method, format!("{base_url}{path}")),
             Self::Unix { client, .. } => client.request(method, format!("http://localhost{path}")),
         };
         match self {
-            Self::Http { token: Some(token), .. } | Self::Unix { token: Some(token), .. } => {
-                builder.bearer_auth(token)
+            Self::Http {
+                token: Some(token), ..
             }
+            | Self::Unix {
+                token: Some(token), ..
+            } => builder.bearer_auth(token),
             _ => builder,
         }
     }
@@ -380,9 +439,14 @@ mod tests {
 
     #[test]
     fn listener_forms_parse() {
-        let one: Listeners = toml::from_str::<Config>("listen = 'unix:/run/killapi/x.sock'").unwrap().listen;
+        let one: Listeners = toml::from_str::<Config>("listen = 'unix:/run/killapi/x.sock'")
+            .unwrap()
+            .listen;
         assert_eq!(one.0, vec![ListenSpec::Unix("/run/killapi/x.sock".into())]);
-        let many: Listeners = toml::from_str::<Config>("listen = ['tcp:127.0.0.1:8081', 'unix:x.sock']").unwrap().listen;
+        let many: Listeners =
+            toml::from_str::<Config>("listen = ['tcp:127.0.0.1:8081', 'unix:x.sock']")
+                .unwrap()
+                .listen;
         assert_eq!(many.0.len(), 2);
         assert!("tcp:bad".parse::<ListenSpec>().is_err());
         assert!("/run/missing-prefix.sock".parse::<ListenSpec>().is_err());
@@ -395,7 +459,10 @@ mod tests {
 
     #[test]
     fn cache_control_and_errors() {
-        assert_eq!(CacheControl::immutable().as_str(), "public, max-age=31536000, immutable");
+        assert_eq!(
+            CacheControl::immutable().as_str(),
+            "public, max-age=31536000, immutable"
+        );
         let response = ApiError::unavailable("full", 60).into_response();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(response.headers()[header::RETRY_AFTER], "60");

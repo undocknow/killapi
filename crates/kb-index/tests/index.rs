@@ -569,7 +569,7 @@ async fn compatibility_cors_covers_lists_and_preflight() {
             .headers()
             .get("access-control-allow-headers")
             .unwrap(),
-        "*"
+        "content-type"
     );
 
     let custom = app
@@ -606,6 +606,6 @@ async fn compatibility_cors_covers_lists_and_preflight() {
             .headers()
             .get("access-control-allow-headers")
             .unwrap(),
-        "*"
+        "x-killboard-test,x-custom"
     );
 }

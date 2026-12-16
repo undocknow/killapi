@@ -20,7 +20,10 @@ use kb_core::{
     compat::CompatBuilder,
     dims::Dims,
     extract::{Extracted, ExtractorRegistry},
-    http::{ApiError, CacheControl, metrics_recorder, serve_all, serve_metrics, shutdown_signal},
+    http::{
+        ApiError, CacheControl, metrics_recorder, open_cors, serve_all, serve_metrics,
+        shutdown_signal,
+    },
     store::{
         Event, EventKind, FormatInfo, LocalStore, ReaderOpts, RemoteStore, StoreError, StoreView,
     },
@@ -44,7 +47,6 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, interval_at, sleep},
 };
-use tower_http::cors::CorsLayer;
 
 const HEARTBEAT: Bytes = Bytes::from_static(b": hb\n\n");
 const RETRY: Bytes = Bytes::from_static(b"retry: 3000\n\n");
@@ -1373,17 +1375,17 @@ pub fn router(service: StreamService) -> Router {
             "/v1/feed/batches/{start}",
             get(feed_batches).options(cors_preflight),
         )
-        .route_layer(CorsLayer::permissive());
+        .route_layer(open_cors());
     let compatibility = Router::new()
         .merge(archives::routes())
         .merge(killmail_stream::routes())
         .merge(socketkill::routes())
-        .route_layer(CorsLayer::permissive());
+        .route_layer(open_cors());
     Router::new()
         .merge(public)
         .merge(compatibility)
         .fallback(|| async { ApiError::not_found("route not found") })
-        .layer(CorsLayer::permissive())
+        .layer(open_cors())
         .with_state(service)
 }
 

@@ -12,7 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
 use kb_core::http::{
-    ApiError, CacheControl, metrics_recorder, serve_all, serve_metrics, shutdown_signal,
+    ApiError, CacheControl, metrics_recorder, open_cors, serve_all, serve_metrics, shutdown_signal,
 };
 use kb_core::ids::{Hash20, IdError, KillId};
 use kb_core::store::{
@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tower_http::cors::CorsLayer;
 
 const HASH_HEADER: HeaderName = HeaderName::from_static("x-killmail-hash");
 const FORMAT_HEADER: HeaderName = HeaderName::from_static("x-killmail-format");
@@ -111,7 +110,7 @@ fn router_with_dump_state(
             "/v1/dump/ids/{filename}",
             get(dump::shard).options(cors_preflight),
         )
-        .route_layer(CorsLayer::permissive());
+        .route_layer(open_cors());
     Router::new()
         .route("/v1/killmails/batch", post(batch))
         .merge(public_gets)
@@ -123,7 +122,7 @@ fn router_with_dump_state(
                 "method not allowed",
             )
         })
-        .layer(CorsLayer::permissive())
+        .layer(open_cors())
         .with_state(AppState {
             store,
             max_batch_ids,
