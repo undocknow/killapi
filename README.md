@@ -176,11 +176,13 @@ See [Provider compatibility](docs/COMPATIBILITY.md) for the complete route inven
 
 ## Data lifecycle and consistency
 
-1. A feed, authorized ESI poller, peer, backfill, or public submission supplies an ID/hash pair.
+1. A feed, authorized ESI poller, peer, or public submission supplies an ID/hash pair.
 2. `kb-ingest` persists the work item, fetches the body from ESI, and appends it through `kb-store`.
 3. The raw record becomes available through `kb-api` and its store event becomes available to `kb-stream` and derived tiers.
 4. `kb-index` and `kb-olap` extract their own representations. Records with unsupported or drifting schemas remain in the raw store and are quarantined in the affected derived tier.
 5. Sealed store packs appear in the Parquet dump manifest. Dumps contain ID/index metadata, not complete raw bodies; use the raw or batch API to retrieve bodies.
+
+An EVEREF backfill bypasses the ESI queue: `kb-admin backfill everef` reads each complete killmail body from the archive and writes `kb-store` append frames directly. It does not enqueue an ID/hash pair or call ESI, so ESI rate limits and token budgets do not apply.
 
 The store directory has an exclusive writer lock. Do not run two `kb-store` processes against the same directory. Back up the raw store and operational SQLite/state files; Tantivy and ClickHouse can be rebuilt, but they are not substitutes for the raw backup.
 
