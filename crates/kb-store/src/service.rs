@@ -130,7 +130,8 @@ async fn run_writer(mut store: Store, mut receiver: mpsc::Receiver<Command>) {
                 let mut batches = vec![frames];
                 let mut count = batches[0].len();
                 let deadline = tokio::time::Instant::now() + group_delay;
-                while count < group_max {
+                // A small append should not pay the full group delay when no peer is queued.
+                while count < group_max && !receiver.is_empty() {
                     tokio::select! {
                         command = receiver.recv() => {
                             match command {

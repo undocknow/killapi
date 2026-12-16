@@ -7,7 +7,7 @@ use kb_store::{Config, Store};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const FMT: &str = "esi-killmail;;everef";
 
@@ -42,6 +42,15 @@ fn frame(id: u32, tag: u8, body: &[u8]) -> Bytes {
         FMT,
     )
     .unwrap()
+}
+
+fn append_batch(start: u32, count: usize, body_size: usize) -> Bytes {
+    let body = vec![7; body_size];
+    let mut bytes = BytesMut::new();
+    for id in start..start + count as u32 {
+        bytes.extend_from_slice(&frame(id, 1, &body));
+    }
+    bytes.freeze()
 }
 
 async fn append(client: &Client, values: Bytes) -> reqwest::Response {
@@ -165,6 +174,46 @@ async fn remote_store_routes_and_append_validation() {
     writer_task.await.unwrap();
     config.min_free_bytes = u64::MAX;
     drop(config);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn append_commits_empty_queue_without_waiting_for_full_group() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = test_config(&temp);
+    config.group_commit_ms = 1_000;
+    let store = Store::open(config.clone()).unwrap();
+    let (writer, writer_task) = WriterHandle::start(store);
+    let app = router(writer.clone(), InternalAuth { token: None }, 0);
+    let listeners = config.listen.clone();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        serve_all(&listeners, app, async {
+            let _ = stop_rx.await;
+        })
+        .await
+        .unwrap();
+    });
+    let base = format!("unix:{}", temp.path().join("store.sock").display());
+    let client = Client::new(&base).unwrap();
+    wait_ready(&client).await;
+
+    for (start, count) in [(0x40001, 32), (0x50001, 1_000)] {
+        let started = Instant::now();
+        let response = append(&client, append_batch(start, count, 8 * 1024)).await;
+        assert!(response.status().is_success());
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["results"].as_array().unwrap().len(), count);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "{count}-frame append waited for the empty group queue: {:?}",
+            started.elapsed()
+        );
+    }
+
+    writer.shutdown().await.unwrap();
+    stop_tx.send(()).unwrap();
+    server.await.unwrap();
+    writer_task.await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
