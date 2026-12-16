@@ -240,52 +240,71 @@ impl Database {
         principal: Option<&str>,
         now_ms: i64,
     ) -> Result<EnqueueOutcome, EnqueueError> {
-        let mut tx = self.pool.begin().await.expect("SQLite transaction");
-        let existing: Option<i64> = sqlx::query_scalar("SELECT 1 FROM queue WHERE id = ?")
-            .bind(id as i64)
-            .fetch_optional(&mut *tx)
-            .await
-            .expect("query pending queue row");
-        if existing.is_some() {
-            tx.commit().await.expect("commit pending enqueue");
-            return Ok(EnqueueOutcome::Pending);
+        Ok(self
+            .enqueue_batch(&[(id, hash)], source, principal, now_ms)
+            .await?[0])
+    }
+
+    pub async fn enqueue_batch(
+        &self,
+        items: &[(u32, Hash20)],
+        source: Source,
+        principal: Option<&str>,
+        now_ms: i64,
+    ) -> Result<Vec<EnqueueOutcome>, EnqueueError> {
+        if items.is_empty() {
+            return Ok(Vec::new());
         }
-        let inserted = sqlx::query(
-            "INSERT INTO queue (id, lane, not_before_ms, hash, attempts, source, principal, enqueued_at_ms)
-             SELECT ?, ?, ?, ?, 0, ?, ?, ? WHERE (SELECT COUNT(*) FROM queue) < ?",
-        )
-        .bind(id as i64)
-        .bind(source.lane())
-        .bind(now_ms)
-        .bind(hash.0.as_slice())
-        .bind(source as i64)
-        .bind(principal)
-        .bind(now_ms)
-        .bind(self.max_pending as i64)
-        .execute(&mut *tx)
-        .await
-        .expect("insert queue row");
-        if inserted.rows_affected() == 0 {
-            let pending = sqlx::query_scalar::<_, i64>("SELECT 1 FROM queue WHERE id = ?")
-                .bind(id as i64)
+        let mut tx = self.pool.begin().await.expect("SQLite transaction");
+        let mut outcomes = Vec::with_capacity(items.len());
+        for (id, hash) in items {
+            let existing: Option<i64> = sqlx::query_scalar("SELECT 1 FROM queue WHERE id = ?")
+                .bind(*id as i64)
                 .fetch_optional(&mut *tx)
                 .await
-                .expect("recheck pending queue row")
-                .is_some();
-            tx.commit().await.expect("commit full enqueue");
-            return if pending {
-                Ok(EnqueueOutcome::Pending)
-            } else {
-                Err(EnqueueError::Full)
-            };
-        }
-        sqlx::query("DELETE FROM failed WHERE id = ?")
-            .bind(id as i64)
+                .expect("query pending queue row");
+            if existing.is_some() {
+                outcomes.push(EnqueueOutcome::Pending);
+                continue;
+            }
+            let inserted = sqlx::query(
+                "INSERT INTO queue (id, lane, not_before_ms, hash, attempts, source, principal, enqueued_at_ms)
+                 SELECT ?, ?, ?, ?, 0, ?, ?, ? WHERE (SELECT COUNT(*) FROM queue) < ?",
+            )
+            .bind(*id as i64)
+            .bind(source.lane())
+            .bind(now_ms)
+            .bind(hash.0.as_slice())
+            .bind(source as i64)
+            .bind(principal)
+            .bind(now_ms)
+            .bind(self.max_pending as i64)
             .execute(&mut *tx)
             .await
-            .expect("clear prior failure");
-        tx.commit().await.expect("commit enqueue");
-        Ok(EnqueueOutcome::Queued)
+            .expect("insert queue row");
+            if inserted.rows_affected() == 0 {
+                let pending = sqlx::query_scalar::<_, i64>("SELECT 1 FROM queue WHERE id = ?")
+                    .bind(*id as i64)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .expect("recheck pending queue row")
+                    .is_some();
+                if pending {
+                    outcomes.push(EnqueueOutcome::Pending);
+                    continue;
+                }
+                tx.rollback().await.expect("rollback full batch");
+                return Err(EnqueueError::Full);
+            }
+            sqlx::query("DELETE FROM failed WHERE id = ?")
+                .bind(*id as i64)
+                .execute(&mut *tx)
+                .await
+                .expect("clear prior failure");
+            outcomes.push(EnqueueOutcome::Queued);
+        }
+        tx.commit().await.expect("commit batch enqueue");
+        Ok(outcomes)
     }
 
     pub async fn create_key(

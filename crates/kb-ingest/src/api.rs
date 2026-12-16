@@ -102,6 +102,7 @@ async fn submit(
         duplicate_pending: 0,
         rejected: Vec::new(),
     };
+    let mut pending = Vec::new();
     for (index, item) in request.killmails.into_iter().enumerate() {
         let Some(id) = parse_submission_id(&item.id) else {
             response.rejected.push(Rejection {
@@ -125,31 +126,36 @@ async fn submit(
             response.known += 1;
             continue;
         }
-        match ingest
-            .db
-            .enqueue(
-                id,
-                hash,
-                Source::Submit,
-                principal.as_deref(),
-                ingest.now_ms(),
+        pending.push((id, hash));
+    }
+    let outcomes = match ingest
+        .db
+        .enqueue_batch(
+            &pending,
+            Source::Submit,
+            principal.as_deref(),
+            ingest.now_ms(),
+        )
+        .await
+    {
+        Ok(outcomes) => outcomes,
+        Err(EnqueueError::Full) => {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "ingest queue is full",
             )
-            .await
-        {
-            Ok(EnqueueOutcome::Queued) => {
+            .with_retry_after(1));
+        }
+    };
+    for outcome in outcomes {
+        match outcome {
+            EnqueueOutcome::Queued => {
                 response.accepted += 1;
                 metrics::counter!("kb_ingest_submissions_total", "result" => "accepted")
                     .increment(1);
             }
-            Ok(EnqueueOutcome::Pending) => response.duplicate_pending += 1,
-            Err(EnqueueError::Full) => {
-                return Err(ApiError::new(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "rate_limited",
-                    "ingest queue is full",
-                )
-                .with_retry_after(1));
-            }
+            EnqueueOutcome::Pending => response.duplicate_pending += 1,
         }
     }
     ingest.wake();
@@ -335,26 +341,33 @@ async fn enqueue(
         known: 0,
         pending: 0,
     };
+    let mut pending = Vec::new();
     for item in request.items {
         if ingest.store.has(item.id.0).await.map_err(store_error)? {
             response.known += 1;
             continue;
         }
-        match ingest
-            .db
-            .enqueue(item.id.0, item.hash, source, principal, ingest.now_ms())
-            .await
-        {
-            Ok(EnqueueOutcome::Queued) => response.queued += 1,
-            Ok(EnqueueOutcome::Pending) => response.pending += 1,
-            Err(EnqueueError::Full) => {
-                return Err(ApiError::new(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "rate_limited",
-                    "ingest queue is full",
-                )
-                .with_retry_after(1));
-            }
+        pending.push((item.id.0, item.hash));
+    }
+    let outcomes = match ingest
+        .db
+        .enqueue_batch(&pending, source, principal, ingest.now_ms())
+        .await
+    {
+        Ok(outcomes) => outcomes,
+        Err(EnqueueError::Full) => {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "ingest queue is full",
+            )
+            .with_retry_after(1));
+        }
+    };
+    for outcome in outcomes {
+        match outcome {
+            EnqueueOutcome::Queued => response.queued += 1,
+            EnqueueOutcome::Pending => response.pending += 1,
         }
     }
     ingest.wake();

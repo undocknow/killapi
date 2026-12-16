@@ -961,6 +961,20 @@ async fn public_queue_and_internal_ip_quota_bypass() {
     fixture.stop().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn bulk_submission_enqueues_five_thousand_items() {
+    let fixture = Fixture::new(EsiConfig::default(), 10_000).await;
+    let (key, _) = create_key(&fixture.ingest, "bulk", 1).await;
+    let items = (20_000..25_000).map(pair).collect::<Vec<_>>();
+    let response = submit(&fixture.ingest, &key, items.into()).await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let result = json_response(response).await;
+    assert_eq!(result["accepted"], 5000);
+    assert_eq!(result["duplicate_pending"], 0);
+    assert_eq!(fixture.ingest.database().depth().await.unwrap(), 5000);
+    fixture.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn max_pending_overflow_is_429_while_lane_zero_proceeds() {
     let fixture = Fixture::new(

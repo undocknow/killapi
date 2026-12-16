@@ -307,9 +307,9 @@ A 202 response reports per-request outcomes:
 - `accepted`: newly queued pairs.
 - `known`: bodies already present in the raw store.
 - `duplicate_pending`: pairs already queued.
-- `rejected`: objects with an input `index` and `reason` (`bad_id`, `bad_hash`, or `quota`).
+- `rejected`: objects with an input `index` and `reason` (`bad_id`, `bad_hash`, or the legacy `quota` value).
 
-The supplied configuration allows 5,000 items and 1,048,576 request-body bytes per submission. API keys are optional in the current open-ingest mode; a valid Bearer key is used only to identify the source. Missing, malformed, suspended, and deleted keys are accepted. Per-key quotas are not enforced; `rate_per_hour` and `burst` remain key metadata. An oversized body returns 413, and a full ingest queue returns 429 with `Retry-After: 1`. Nginx's request-rate limit is independent.
+The supplied configuration allows 5,000 items and 1,048,576 request-body bytes per submission. Pending items in one request are inserted in one SQLite transaction, avoiding one commit per killmail. API keys are optional in the current open-ingest mode; a valid Bearer key is used only to identify the source. Missing, malformed, suspended, and deleted keys are accepted. Per-key quotas are not enforced; `rate_per_hour` and `burst` remain key metadata. Anonymous submissions use lane 1 and its untrusted ESI budget, and do not advance per-key bad-pair rings. An oversized body returns 413, and a full ingest queue returns 429 with `Retry-After: 1`. Nginx's request-rate limit is independent.
 
 Poll `GET /v1/submissions/{id}` to inspect an ID:
 
