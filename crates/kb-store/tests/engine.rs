@@ -268,3 +268,49 @@ fn seal_combines_multiple_closed_journals() {
     }
     assert!(verify(&store).ok);
 }
+
+#[test]
+fn concurrent_roll_and_get_preserves_acknowledged_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = config(&temp);
+    config.journal_roll_bytes = 256;
+    let mut store = Store::open(config).unwrap();
+    let reader = store.reader().clone();
+    let acknowledged = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let reader = reader.clone();
+            let acknowledged = acknowledged.clone();
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let ids = acknowledged.lock().unwrap().clone();
+                    for id in ids {
+                        assert!(
+                            reader.get(id).unwrap().is_some(),
+                            "missing acknowledged id {id}"
+                        );
+                        assert!(reader.has(id), "acknowledged id {id} was not visible");
+                    }
+                    std::thread::yield_now();
+                }
+            })
+        })
+        .collect();
+
+    for id in 0x10001..=0x10100 {
+        store
+            .append_batch(vec![frames(&[(id, 1, b"body")])])
+            .unwrap();
+        acknowledged.lock().unwrap().push(id);
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    for id in acknowledged.lock().unwrap().iter() {
+        assert!(reader.get(*id).unwrap().is_some());
+        assert!(reader.has(*id));
+    }
+}

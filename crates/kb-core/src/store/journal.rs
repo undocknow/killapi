@@ -280,10 +280,10 @@ impl JournalWriter {
         Ok(old)
     }
 
-    pub fn append_group(&mut self, records: &[JournalRecord], now: u32, sync: bool) -> Result<(), StoreError> {
+    pub fn append_group(&mut self, records: &[JournalRecord], now: u32, sync: bool) -> Result<Vec<JournalEntry>, StoreError> {
         if records.is_empty() {
             if sync { self.file.sync_data().map_err(|e| StoreError::io_at(&self.path, e))?; }
-            return Ok(());
+            return Ok(Vec::new());
         }
         if records[0].seq != self.next_seq {
             return Err(StoreError::invalid(format!("expected journal seq {}, got {}", self.next_seq, records[0].seq)));
@@ -301,13 +301,20 @@ impl JournalWriter {
         {
             self.roll(self.next_seq, now)?;
         }
+        let mut offset = self.len;
+        let mut entries = Vec::with_capacity(records.len());
+        for record in records {
+            let entry = JournalEntry::from_record(offset, record);
+            offset += u64::from(entry.len);
+            entries.push(entry);
+        }
         self.file.write_all(&bytes).map_err(|e| StoreError::io_at(&self.path, e))?;
         self.file.flush().map_err(|e| StoreError::io_at(&self.path, e))?;
         if sync { self.file.sync_data().map_err(|e| StoreError::io_at(&self.path, e))?; }
         self.len += bytes.len() as u64;
         self.next_seq += records.len() as u64;
         self.utc_day = day;
-        Ok(())
+        Ok(entries)
     }
 
     pub fn meta(&self, closed: bool, sealed: bool) -> Result<JournalMeta, StoreError> {

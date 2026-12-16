@@ -460,14 +460,23 @@ impl Store {
             .map(|value| Event::record(value.seq, &value.record))
             .collect();
         let old_files = (self.journal.first_seq(), self.events.first_seq());
-        self.journal.append_group(&journal_records, now(), true)?;
+        let journal_entries = self.journal.append_group(&journal_records, now(), true)?;
         self.events.append_group(&events, false)?;
         sync_file_metadata(&self.paths, &mut self.manifest, &self.journal, &self.events)?;
         if old_files != (self.journal.first_seq(), self.events.first_seq()) {
             self.persist_changes()?;
         }
         self.manifest.high_seq = self.high_seq();
-        self.reader.refresh_now()?;
+        if old_files != (self.journal.first_seq(), self.events.first_seq())
+            || !self.reader.apply_appended(
+                &journal_entries,
+                self.journal.len(),
+                self.events.len(),
+                self.events.next_seq(),
+            )
+        {
+            self.reader.refresh_now()?;
+        }
         Ok(output)
     }
 

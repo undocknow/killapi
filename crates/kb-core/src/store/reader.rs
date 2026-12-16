@@ -156,12 +156,13 @@ impl Snapshot {
 
         let mut journals = Vec::with_capacity(manifest.journals.len());
         let (mut head, mut high_seq, mut tail) = if let Some(previous) = previous {
+            let previous_tail = previous.tail.lock();
             let mut head = previous.head.read().clone();
             head.retain(|_, location| location.seq > manifest.sealed_seq);
             (
                 head,
                 previous.high_seq().max(manifest.high_seq),
-                *previous.tail.lock(),
+                *previous_tail,
             )
         } else {
             (
@@ -185,7 +186,7 @@ impl Snapshot {
             let same_file = previous_meta
                 .is_some_and(|old| old.first_seq == meta.first_seq && old.size == meta.size);
             let skip_scan = same_file && (meta.closed || previous_meta == Some(meta));
-            let scan_start = if same_file && !meta.closed && tail.journal_index == Some(index) {
+            let scan_start = if tail.journal_index == Some(index) {
                 tail.journal_scanned
             } else {
                 FILE_HEADER_BYTES as u64
@@ -766,6 +767,43 @@ impl Reader {
 
     pub fn get_current(&self, id: u32) -> Result<Option<Record>, StoreError> {
         self.current.load().get_current(id)
+    }
+
+    /// Apply a non-rolling append without rereading the files just written by the store writer.
+    pub fn apply_appended(
+        &self,
+        entries: &[JournalEntry],
+        journal_len: u64,
+        event_len: u64,
+        next_seq: u64,
+    ) -> bool {
+        let _refresh = self.refresh.lock();
+        let snapshot = self.current.load();
+        let mut tail = snapshot.tail.lock();
+        let journal_index = tail.journal_index;
+        let event_index = tail.event_index;
+        if let Some(index) = journal_index {
+            let mut head = snapshot.head.write();
+            for entry in entries {
+                if !snapshot.journals[index].meta.sealed
+                    && entry.seq > snapshot.manifest.sealed_seq
+                {
+                    insert_head(&mut head, index, entry);
+                    snapshot.max_unsealed_id.fetch_max(entry.id.0, Ordering::AcqRel);
+                }
+                snapshot.high_seq.fetch_max(entry.seq, Ordering::AcqRel);
+            }
+            tail.journal_scanned = journal_len;
+        }
+        if event_index.is_some() {
+            tail.event_scanned = event_len;
+            tail.event_next_seq = next_seq;
+        }
+        if let Some(last) = entries.last() {
+            tail.journal_next_seq = last.seq + 1;
+            snapshot.newest_ingested_at.store(last.ingested_at, Ordering::Release);
+        }
+        journal_index.is_some() && event_index.is_some()
     }
 
     pub fn get(&self, id: u32) -> Result<Option<Record>, StoreError> {
