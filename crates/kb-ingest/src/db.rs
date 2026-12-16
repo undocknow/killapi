@@ -4,7 +4,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{FromRow, SqlitePool};
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, AtomicU64, Ordering},
+};
 use std::time::Duration;
 
 const OUTCOME_MASK: i64 = (1_i64 << 50) - 1;
@@ -14,6 +17,42 @@ static NEXT_CLAIM: AtomicI64 = AtomicI64::new(1);
 pub struct Database {
     pool: SqlitePool,
     max_pending: u64,
+    stats: Arc<QueueStats>,
+}
+
+struct QueueStats {
+    depths: [AtomicU64; 4],
+}
+
+impl QueueStats {
+    async fn load(pool: &SqlitePool) -> sqlx::Result<Self> {
+        let rows =
+            sqlx::query_as::<_, (i64, i64)>("SELECT lane, COUNT(*) FROM queue GROUP BY lane")
+                .fetch_all(pool)
+                .await?;
+        let mut depths = [0_u64; 4];
+        for (lane, depth) in rows {
+            depths[lane as usize] = depth as u64;
+        }
+        Ok(Self {
+            depths: std::array::from_fn(|lane| AtomicU64::new(depths[lane])),
+        })
+    }
+
+    fn depth(&self) -> u64 {
+        self.depths
+            .iter()
+            .map(|depth| depth.load(Ordering::Relaxed))
+            .sum()
+    }
+
+    fn adjust(&self, lane: i64, delta: i64) {
+        if delta >= 0 {
+            self.depths[lane as usize].fetch_add(delta as u64, Ordering::Relaxed);
+        } else {
+            self.depths[lane as usize].fetch_sub((-delta) as u64, Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -221,7 +260,12 @@ impl Database {
         sqlx::query("UPDATE queue SET lease_until_ms = 0, claim = 0")
             .execute(&pool)
             .await?;
-        Ok(Self { pool, max_pending })
+        let stats = Arc::new(QueueStats::load(&pool).await?);
+        Ok(Self {
+            pool,
+            max_pending,
+            stats,
+        })
     }
 
     pub fn pool(&self) -> &SqlitePool {
@@ -260,11 +304,7 @@ impl Database {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .expect("SQLite transaction");
-        let pending = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM queue")
-            .fetch_one(&mut *tx)
-            .await
-            .expect("count queue depth");
-        let mut remaining = (self.max_pending as i64 - pending).max(0);
+        let mut remaining = (self.max_pending as i64 - self.stats.depth() as i64).max(0);
         let mut outcomes = Vec::with_capacity(items.len());
         for (id, hash) in items {
             let inserted = sqlx::query(
@@ -297,7 +337,12 @@ impl Database {
                 .expect("clear prior failure");
             outcomes.push(EnqueueOutcome::Queued);
         }
+        let queued = outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, EnqueueOutcome::Queued))
+            .count() as i64;
         tx.commit().await.expect("commit batch enqueue");
+        self.stats.adjust(source.lane(), queued);
         Ok(outcomes)
     }
 
@@ -351,7 +396,11 @@ impl Database {
     }
 
     pub async fn consume_quota(&self, key_hash: &[u8; 32], now_ms: i64) -> Result<bool, KeyError> {
-        let mut tx = self.pool.begin().await.expect("SQLite transaction");
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .expect("SQLite transaction");
         let key = sqlx::query_as::<_, KeyRecord>("SELECT * FROM api_keys WHERE key_hash = ?")
             .bind(key_hash.as_slice())
             .fetch_optional(&mut *tx)
@@ -503,7 +552,7 @@ impl Database {
         now_ms: i64,
         attempts: u32,
     ) -> Result<bool, sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let removed = sqlx::query("DELETE FROM queue WHERE id = ? AND claim = ?")
             .bind(item.id)
             .bind(item.claim)
@@ -542,6 +591,9 @@ impl Database {
             }
         }
         tx.commit().await?;
+        if removed != 0 {
+            self.stats.adjust(item.lane, -1);
+        }
         Ok(true)
     }
 
@@ -581,27 +633,23 @@ impl Database {
     }
 
     pub async fn depth(&self) -> Result<u64, sqlx::Error> {
-        Ok(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM queue")
-            .fetch_one(&self.pool)
-            .await? as u64)
+        Ok(self.stats.depth())
     }
 
     pub async fn lane_stats(&self, now_ms: i64) -> Result<Vec<LaneStats>, sqlx::Error> {
-        let rows = sqlx::query_as::<_, (i64, i64, Option<i64>)>(
-            "SELECT lane, COUNT(*), MIN(enqueued_at_ms) FROM queue GROUP BY lane",
-        )
-        .fetch_all(&self.pool)
-        .await?;
         let mut stats = Vec::with_capacity(4);
         for lane in 0..4 {
-            let row = rows.iter().find(|row| row.0 == lane);
+            let oldest = sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT MIN(enqueued_at_ms) FROM queue WHERE lane = ?",
+            )
+            .bind(lane)
+            .fetch_one(&self.pool)
+            .await?;
             stats.push(LaneStats {
                 lane: lane as u8,
-                depth: row.map_or(0, |row| row.1 as u64),
-                oldest_age_seconds: row.and_then(|row| {
-                    row.2
-                        .map(|oldest| now_ms.saturating_sub(oldest).max(0) as u64 / 1_000)
-                }),
+                depth: self.stats.depths[lane as usize].load(Ordering::Relaxed),
+                oldest_age_seconds: oldest
+                    .map(|oldest| now_ms.saturating_sub(oldest).max(0) as u64 / 1_000),
             });
         }
         Ok(stats)
