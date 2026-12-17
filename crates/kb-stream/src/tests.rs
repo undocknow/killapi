@@ -444,14 +444,69 @@ async fn slow_client_gets_lagged_and_can_resume() {
     let app = router(service.clone());
     let mut body = request(&app, "/v1/stream", &[("x-real-ip", "192.0.2.1")]).await.into_body();
     next(&mut body).await;
-    for seq in 1..=3 {
+    let mut events = Vec::new();
+    for seq in 1..=3_u64 {
         let event = store.push(record(seq as u32, 10, 20, 300, 1_800_000_000), seq);
-        service.publish(event).await.unwrap();
+        events.push(service.inner.builder.build(event).await.unwrap());
     }
+    for event in events {
+        service.inner.broadcast.send(event).unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(10)).await;
     assert_eq!(event_json(&next_event(&mut body).await)["seq"], 1);
-    let lagged = next(&mut body).await;
-    assert!(String::from_utf8_lossy(&lagged).contains("event: lagged"));
+    let mut saw_lagged = false;
+    for _ in 0..3 {
+        let frame = next(&mut body).await;
+        if String::from_utf8_lossy(&frame).contains("event: lagged") {
+            saw_lagged = true;
+            break;
+        }
+    }
+    assert!(saw_lagged, "slow client did not receive lagged");
     running.shutdown().await;
+}
+
+#[tokio::test]
+async fn burst_reader_drains_queue_between_broadcast_events() {
+    let store = MockStore::new();
+    let mut stream_config = config();
+    stream_config.client_queue_frames = 1;
+    stream_config.broadcast_capacity = 128;
+    stream_config.heartbeat_secs = 60;
+    let service = make_service(store.clone(), stream_config);
+    let running = service.start();
+    let app = router(service.clone());
+    let mut body = request(&app, "/v1/stream", &[("x-real-ip", "192.0.2.1")])
+        .await
+        .into_body();
+    next(&mut body).await;
+    let reader = tokio::spawn(async move {
+        let mut sequences = Vec::new();
+        while sequences.len() < 64 {
+            let frame = next(&mut body).await;
+            if String::from_utf8_lossy(&frame).contains("event: lagged") {
+                break;
+            }
+            if frame.windows(6).any(|window| window == b"data: ") {
+                sequences.push(event_json(&frame)["seq"].as_u64().unwrap());
+            }
+        }
+        sequences
+    });
+    let mut events = Vec::new();
+    for seq in 1..=64_u64 {
+        let event = store.push(record(seq as u32, 10, 20, 300, 1_800_000_000), seq);
+        events.push(service.inner.builder.build(event).await.unwrap());
+    }
+    for event in events {
+        service.inner.broadcast.send(event).unwrap();
+    }
+    let sequences = tokio::time::timeout(Duration::from_secs(2), reader)
+        .await
+        .expect("burst reader timed out")
+        .expect("burst reader panicked");
+    running.shutdown().await;
+    assert_eq!(sequences, (1..=64_u64).collect::<Vec<_>>());
 }
 
 #[test]

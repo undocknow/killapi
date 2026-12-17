@@ -850,7 +850,11 @@ impl Shard {
                 }
                 event = self.receiver.recv() => {
                     match event {
-                        Ok(event) => self.handle_event(event),
+                        Ok(event) => {
+                            self.handle_event(event);
+                            // Let connection writers drain before the next burst event fills their queues.
+                            tokio::task::yield_now().await;
+                        }
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             self.counters.broadcast_lagged.fetch_add(1, Ordering::Relaxed);
                             metrics::counter!("kb_stream_broadcast_lagged_total").increment(1);
