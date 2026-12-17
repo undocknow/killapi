@@ -154,6 +154,7 @@ struct SseReport {
     failed: usize,
     heartbeat_connections: usize,
     max_event_latency_ms: f64,
+    p99_event_latency_ms: f64,
     rss_bytes: Option<u64>,
     rss_limit_bytes: u64,
     rss_within_threshold: Option<bool>,
@@ -649,6 +650,7 @@ pub async fn run_sse(options: SseOptions) -> Result<serde_json::Value> {
     let mut heartbeat_connections = 0_usize;
     let mut failed = 0_usize;
     let mut max_event_latency_ms = 0.0_f64;
+    let mut max_latencies = Vec::with_capacity(options.conns);
     let mut errors = Vec::new();
     let mut failure_buckets = BTreeMap::new();
     let mut representative_errors = BTreeMap::new();
@@ -658,11 +660,15 @@ pub async fn run_sse(options: SseOptions) -> Result<serde_json::Value> {
                 connected += 1;
                 heartbeat_connections += usize::from(connection.heartbeats > 0);
                 max_event_latency_ms = max_event_latency_ms.max(connection.max_event_latency_ms);
+                max_latencies.push(Duration::from_secs_f64(
+                    connection.max_event_latency_ms / 1000.0,
+                ));
             }
             Ok(Err(error)) => {
                 failed += 1;
                 heartbeat_connections += usize::from(error.heartbeats > 0);
                 max_event_latency_ms = max_event_latency_ms.max(error.max_event_latency_ms);
+                max_latencies.push(Duration::from_secs_f64(error.max_event_latency_ms / 1000.0));
                 let kind = error.kind.as_str();
                 *failure_buckets.entry(kind).or_insert(0) += 1;
                 representative_errors.entry(kind).or_insert_with(|| error.message.clone());
@@ -686,6 +692,8 @@ pub async fn run_sse(options: SseOptions) -> Result<serde_json::Value> {
         .await
         .context("benchmark coordinator")?
         .map_err(|error| anyhow::anyhow!(error))?;
+    max_latencies.sort_unstable();
+    let p99_event_latency_ms = percentile(&max_latencies, 99);
     let rss_bytes = options.pid.map(read_rss).transpose()?;
     let rss_limit_bytes = options.rss_mb * 1024 * 1024;
     let rss_within_threshold = rss_bytes.map(|rss| rss <= rss_limit_bytes);
@@ -700,6 +708,7 @@ pub async fn run_sse(options: SseOptions) -> Result<serde_json::Value> {
         failed,
         heartbeat_connections,
         max_event_latency_ms,
+        p99_event_latency_ms,
         rss_bytes,
         rss_limit_bytes,
         rss_within_threshold,
