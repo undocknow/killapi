@@ -767,10 +767,7 @@ impl Connection {
                 self.lagged();
                 false
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                self.lagged();
-                false
-            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
         }
     }
 
@@ -922,11 +919,16 @@ impl Shard {
                     metrics::counter!("kb_stream_heartbeats_total").increment(1);
                     true
                 }
-                Err(mpsc::error::TrySendError::Full(_))
-                | Err(mpsc::error::TrySendError::Closed(_)) => {
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    connection
+                        .counters
+                        .queue_full
+                        .fetch_add(1, Ordering::Relaxed);
+                    metrics::counter!("kb_stream_queue_full_total").increment(1);
                     connection.lagged();
                     false
                 }
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
             }
         });
         let ids: Vec<u64> = self.connections.keys().copied().collect();

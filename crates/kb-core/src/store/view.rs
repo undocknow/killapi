@@ -115,6 +115,12 @@ impl StoreView for LocalStore {
         if let Some(record) = snapshot.cached_get(id) {
             return Ok(Some(record));
         }
+        let record = self.io.run(move || snapshot.get(id)).await?;
+        if record.is_some() {
+            return Ok(record);
+        }
+        self.reader.refresh_now()?;
+        let snapshot = self.reader.try_snapshot()?;
         self.io.run(move || snapshot.get(id)).await
     }
 

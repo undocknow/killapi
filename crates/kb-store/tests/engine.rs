@@ -1,6 +1,6 @@
 use bytes::{Bytes, BytesMut};
 use kb_core::ids::Hash20;
-use kb_core::store::{EventKind, Record, encode_append_frame};
+use kb_core::store::{EventKind, IoPool, LocalStore, Record, StoreView, encode_append_frame};
 use kb_store::{Config, ParsedFrame, Store, decode_append_frames, verify};
 use std::fs;
 
@@ -297,8 +297,8 @@ fn seal_batches_large_unsealed_groups() {
     assert!(verify(&store).ok);
 }
 
-#[test]
-fn first_roll_persists_manifest_for_independent_reader() {
+#[tokio::test]
+async fn first_roll_persists_manifest_for_independent_reader() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = Store::open(config(&temp)).unwrap();
     store.import(frame(1, 1, b"seed").as_ref()).unwrap();
@@ -306,13 +306,20 @@ fn first_roll_persists_manifest_for_independent_reader() {
         .append_batch(vec![frames(&[(0x10002, 2, b"new")])])
         .unwrap();
 
-    let reader = kb_core::store::Reader::open_with_paths(
-        store.paths().clone(),
-        kb_core::store::ReaderOpts::default(),
-    )
-    .unwrap();
+    let reader = std::sync::Arc::new(
+        kb_core::store::Reader::open_with_paths(
+            store.paths().clone(),
+            kb_core::store::ReaderOpts::default(),
+        )
+        .unwrap(),
+    );
     assert_eq!(
         reader.get(0x10002).unwrap().unwrap().body,
+        Bytes::from_static(b"new")
+    );
+    let local = LocalStore::new(reader, std::sync::Arc::new(IoPool::new(1, 4).unwrap()));
+    assert_eq!(
+        local.get(0x10002).await.unwrap().unwrap().body,
         Bytes::from_static(b"new")
     );
 }
