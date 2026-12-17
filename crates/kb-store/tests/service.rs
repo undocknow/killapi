@@ -217,6 +217,48 @@ async fn append_commits_empty_queue_without_waiting_for_full_group() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn appends_continue_while_background_seal_builds() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(&temp);
+    let store = Store::open(config.clone()).unwrap();
+    let (writer, writer_task) = WriterHandle::start(store);
+    let app = router(writer.clone(), InternalAuth { token: None }, 0);
+    let listeners = config.listen.clone();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        serve_all(&listeners, app, async {
+            let _ = stop_rx.await;
+        })
+        .await
+        .unwrap();
+    });
+    let base = format!("unix:{}", temp.path().join("store.sock").display());
+    let client = Client::new(&base).unwrap();
+    wait_ready(&client).await;
+
+    let response = append(&client, append_batch(0x70001, 1_000, 8 * 1024)).await;
+    assert!(response.status().is_success());
+    response.bytes().await.unwrap();
+    let seal = tokio::spawn({
+        let writer = writer.clone();
+        async move { writer.seal_now().await }
+    });
+    tokio::task::yield_now().await;
+    let response = append(&client, append_batch(0x71001, 256, 8 * 1024)).await;
+    assert!(response.status().is_success());
+    response.bytes().await.unwrap();
+    seal.await.unwrap().unwrap();
+
+    let remote = RemoteStore::new(&base).unwrap();
+    assert!(remote.has(0x70001).await.unwrap());
+    assert!(remote.has(0x71001).await.unwrap());
+    writer.shutdown().await.unwrap();
+    stop_tx.send(()).unwrap();
+    server.await.unwrap();
+    writer_task.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn state_and_events_remain_available_during_appends() {
     let temp = tempfile::tempdir().unwrap();
     let config = test_config(&temp);

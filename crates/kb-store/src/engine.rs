@@ -10,7 +10,7 @@ use kb_core::store::{
 use rayon::prelude::*;
 use rustix::fs::{FlockOperation, flock};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -77,7 +77,63 @@ pub struct Store {
     journal: JournalWriter,
     events: EventWriter,
     reader: Arc<Reader>,
-    pool: rayon::ThreadPool,
+    pool: Arc<rayon::ThreadPool>,
+    seal: Option<SealPlan>,
+}
+
+pub(crate) struct SealBuilder {
+    pool: Arc<rayon::ThreadPool>,
+    paths: StorePaths,
+    manifest: Manifest,
+}
+
+impl SealBuilder {
+    pub(crate) fn build(
+        &self,
+        groups: BTreeMap<u32, Vec<Record>>,
+    ) -> Result<Vec<PackBuild>, StoreError> {
+        let manifest = &self.manifest;
+        let paths = &self.paths;
+        self.pool.install(|| {
+            groups
+                .into_par_iter()
+                .map(|(pack_no, records)| {
+                    let old = manifest
+                        .packs
+                        .iter()
+                        .find(|meta| meta.n == pack_no)
+                        .map(|meta| PackHandle::open(&paths.pack(meta.n, meta.generation)))
+                        .transpose()?;
+                    let generation = old.as_ref().map_or(1, |old| old.generation() + 1);
+                    PackBuilder::new(pack_no, generation).merge(old.as_ref(), records, &paths.packs)
+                })
+                .collect()
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SealBatch {
+    pub(crate) groups: BTreeMap<u32, Vec<Record>>,
+    pub(crate) sealed_files: Vec<(u64, PathBuf)>,
+    pub(crate) sealed_seq: u64,
+}
+
+struct SealPlan {
+    candidates: VecDeque<JournalMeta>,
+    building: BTreeSet<u64>,
+    pending: Option<SealBatch>,
+    batch_bytes: u64,
+    groups: BTreeMap<u32, Vec<Record>>,
+    sealed_files: Vec<(u64, PathBuf)>,
+    sealed_seq: u64,
+    complete: bool,
+}
+
+pub(crate) enum SealStep {
+    Build(SealBatch),
+    Finish,
+    Idle,
 }
 
 impl Store {
@@ -275,7 +331,8 @@ impl Store {
             journal,
             events,
             reader,
-            pool,
+            pool: Arc::new(pool),
+            seal: None,
         })
     }
 
@@ -490,77 +547,169 @@ impl Store {
     }
 
     pub fn seal_scheduled(&mut self, force_close: bool) -> Result<(), StoreError> {
-        self.seal(force_close)
+        self.start_seal(force_close)
     }
 
-    fn seal(&mut self, force_close: bool) -> Result<(), StoreError> {
-        let current_day = now() as u64 / 86_400;
-        if self.journal.len() > FILE_HEADER_BYTES as u64
-            && (force_close || self.journal.utc_day() < current_day)
-        {
-            self.journal.roll(self.events.next_seq(), now())?;
-            self.persist_changes()?;
-            self.reader.refresh_now()?;
+    pub(crate) fn seal_builder(&self) -> SealBuilder {
+        SealBuilder {
+            pool: self.pool.clone(),
+            paths: self.paths.clone(),
+            manifest: self.manifest.clone(),
         }
-        let candidates: Vec<JournalMeta> = self
-            .manifest
-            .journals
-            .iter()
-            .filter(|meta| meta.closed && !meta.sealed)
-            .cloned()
-            .collect();
-        let mut groups = BTreeMap::<u32, Vec<Record>>::new();
-        let mut sealed_files = Vec::with_capacity(candidates.len());
-        let mut sealed_seq = self.manifest.sealed_seq;
-        let mut batch_bytes = 0_u64;
-        for meta in candidates {
-            if batch_bytes > 0 && batch_bytes.saturating_add(meta.size) > SEAL_BATCH_BYTES {
-                self.seal_batch(std::mem::take(&mut groups), &sealed_files, sealed_seq)?;
-                sealed_files.clear();
-                batch_bytes = 0;
-            }
-            let path = journal_path(&self.paths, meta.first_seq);
-            let scan = scan_journal(&path)?;
-            if scan.error.is_some()
-                || scan.valid_len
-                    != fs::metadata(&path)
-                        .map_err(|e| StoreError::io_at(&path, e))?
-                        .len()
+    }
+
+    pub(crate) fn seal_in_progress(&self) -> bool {
+        self.seal.is_some()
+    }
+
+    pub(crate) fn start_seal(&mut self, force_close: bool) -> Result<(), StoreError> {
+        self.close_seal_journal(force_close)?;
+        if let Some(plan) = self.seal.as_mut() {
+            for meta in self
+                .manifest
+                .journals
+                .iter()
+                .filter(|meta| meta.closed && !meta.sealed)
             {
-                return Err(scan.error.unwrap_or_else(|| {
-                    StoreError::integrity("closed journal has a partial tail")
-                }));
+                if !plan
+                    .sealed_files
+                    .iter()
+                    .any(|(first_seq, _)| *first_seq == meta.first_seq)
+                    && !plan
+                        .candidates
+                        .iter()
+                        .any(|pending| pending.first_seq == meta.first_seq)
+                    && !plan.building.contains(&meta.first_seq)
+                {
+                    plan.candidates.push_back(meta.clone());
+                }
             }
-            let file = File::open(&path).map_err(|e| StoreError::io_at(&path, e))?;
-            for entry in &scan.entries {
-                let value = entry.read(&file, &path)?;
-                groups
-                    .entry(entry.id.0 >> 16)
-                    .or_default()
-                    .push(value.record);
-            }
-            sealed_seq = sealed_seq.max(
-                scan.entries
-                    .last()
-                    .map_or(meta.first_seq.saturating_sub(1), |entry| entry.seq),
-            );
-            sealed_files.push((meta.first_seq, path));
-            batch_bytes = batch_bytes.saturating_add(meta.size);
+            plan.complete = false;
+        } else {
+            let candidates = self
+                .manifest
+                .journals
+                .iter()
+                .filter(|meta| meta.closed && !meta.sealed)
+                .cloned()
+                .collect();
+            self.seal = Some(SealPlan {
+                candidates,
+                building: BTreeSet::new(),
+                pending: None,
+                batch_bytes: 0,
+                groups: BTreeMap::new(),
+                sealed_files: Vec::new(),
+                sealed_seq: self.manifest.sealed_seq,
+                complete: false,
+            });
         }
-        self.seal_batch(groups, &sealed_files, sealed_seq)?;
-        self.reader.refresh_now()?;
-        self.collect_garbage()?;
         Ok(())
     }
 
-    fn seal_batch(
-        &mut self,
+    pub(crate) fn next_seal_step(&mut self) -> Result<SealStep, StoreError> {
+        let Some(plan) = self.seal.as_mut() else {
+            return Ok(SealStep::Idle);
+        };
+        if let Some(batch) = plan.pending.take() {
+            return Ok(SealStep::Build(batch));
+        }
+        if plan.complete {
+            return Ok(SealStep::Finish);
+        }
+        if plan.candidates.is_empty() {
+            if plan.groups.is_empty() && plan.sealed_files.is_empty() {
+                if plan.building.is_empty() {
+                    plan.complete = true;
+                    return Ok(SealStep::Finish);
+                }
+                return Ok(SealStep::Idle);
+            }
+            let sealed_files = std::mem::take(&mut plan.sealed_files);
+            let sealed_seq = plan.sealed_seq;
+            plan.building
+                .extend(sealed_files.iter().map(|(first_seq, _)| *first_seq));
+            return Ok(SealStep::Build(SealBatch {
+                groups: std::mem::take(&mut plan.groups),
+                sealed_files,
+                sealed_seq,
+            }));
+        }
+        let meta = plan.candidates.front().cloned().expect("seal candidate");
+        if plan.batch_bytes > 0 && plan.batch_bytes.saturating_add(meta.size) > SEAL_BATCH_BYTES {
+            let sealed_files = std::mem::take(&mut plan.sealed_files);
+            let sealed_seq = plan.sealed_seq;
+            plan.building
+                .extend(sealed_files.iter().map(|(first_seq, _)| *first_seq));
+            plan.batch_bytes = 0;
+            return Ok(SealStep::Build(SealBatch {
+                groups: std::mem::take(&mut plan.groups),
+                sealed_files,
+                sealed_seq,
+            }));
+        }
+        let path = journal_path(&self.paths, meta.first_seq);
+        let scan = scan_journal(&path)?;
+        if scan.error.is_some()
+            || scan.valid_len
+                != fs::metadata(&path)
+                    .map_err(|e| StoreError::io_at(&path, e))?
+                    .len()
+        {
+            return Err(scan
+                .error
+                .unwrap_or_else(|| StoreError::integrity("closed journal has a partial tail")));
+        }
+        let file = File::open(&path).map_err(|e| StoreError::io_at(&path, e))?;
+        for entry in &scan.entries {
+            let value = entry.read(&file, &path)?;
+            plan.groups
+                .entry(entry.id.0 >> 16)
+                .or_default()
+                .push(value.record);
+        }
+        plan.sealed_seq = plan.sealed_seq.max(
+            scan.entries
+                .last()
+                .map_or(meta.first_seq.saturating_sub(1), |entry| entry.seq),
+        );
+        plan.sealed_files.push((meta.first_seq, path));
+        plan.batch_bytes = plan.batch_bytes.saturating_add(meta.size);
+        plan.candidates.pop_front();
+        Ok(SealStep::Idle)
+    }
+
+    pub(crate) fn build_seal_batch(
+        &self,
         groups: BTreeMap<u32, Vec<Record>>,
+    ) -> Result<Vec<PackBuild>, StoreError> {
+        let manifest = &self.manifest;
+        let paths = &self.paths;
+        self.pool.install(|| {
+            groups
+                .into_par_iter()
+                .map(|(pack_no, records)| {
+                    let old = manifest
+                        .packs
+                        .iter()
+                        .find(|meta| meta.n == pack_no)
+                        .map(|meta| PackHandle::open(&paths.pack(meta.n, meta.generation)))
+                        .transpose()?;
+                    let generation = old.as_ref().map_or(1, |old| old.generation() + 1);
+                    PackBuilder::new(pack_no, generation).merge(old.as_ref(), records, &paths.packs)
+                })
+                .collect()
+        })
+    }
+
+    pub(crate) fn commit_seal_batch(
+        &mut self,
+        builds: Vec<PackBuild>,
         sealed_files: &[(u64, PathBuf)],
         sealed_seq: u64,
     ) -> Result<(), StoreError> {
-        for build in self.build_groups(groups)? {
-            replace_pack_meta(&mut self.manifest, build.meta.clone());
+        for build in builds {
+            replace_pack_meta(&mut self.manifest, build.meta);
         }
         self.manifest.sealed_seq = self.manifest.sealed_seq.max(sealed_seq);
         for (first_seq, _) in sealed_files {
@@ -582,30 +731,54 @@ impl Store {
                 .map_err(|e| StoreError::io_at(path, e))?;
             metrics::counter!("kb_store_sealed_journals_total").increment(1);
         }
+        if let Some(plan) = self.seal.as_mut() {
+            for (first_seq, _) in sealed_files {
+                plan.building.remove(first_seq);
+            }
+        }
         Ok(())
     }
 
-    fn build_groups(
-        &self,
-        groups: BTreeMap<u32, Vec<Record>>,
-    ) -> Result<Vec<PackBuild>, StoreError> {
-        let manifest = &self.manifest;
-        let paths = &self.paths;
-        self.pool.install(|| {
-            groups
-                .into_par_iter()
-                .map(|(pack_no, records)| {
-                    let old = manifest
-                        .packs
-                        .iter()
-                        .find(|meta| meta.n == pack_no)
-                        .map(|meta| PackHandle::open(&paths.pack(meta.n, meta.generation)))
-                        .transpose()?;
-                    let generation = old.as_ref().map_or(1, |old| old.generation() + 1);
-                    PackBuilder::new(pack_no, generation).merge(old.as_ref(), records, &paths.packs)
-                })
-                .collect()
-        })
+    pub(crate) fn retry_seal_batch(&mut self, batch: SealBatch) {
+        if let Some(plan) = self.seal.as_mut() {
+            plan.pending = Some(batch);
+        }
+    }
+
+    pub(crate) fn finish_seal(&mut self) -> Result<(), StoreError> {
+        self.seal = None;
+        self.reader.refresh_now()?;
+        self.collect_garbage()
+    }
+
+    fn seal(&mut self, force_close: bool) -> Result<(), StoreError> {
+        self.start_seal(force_close)?;
+        loop {
+            match self.next_seal_step()? {
+                SealStep::Build(batch) => {
+                    let builds = self.build_seal_batch(batch.groups)?;
+                    self.commit_seal_batch(builds, &batch.sealed_files, batch.sealed_seq)?;
+                }
+                SealStep::Finish => {
+                    self.finish_seal()?;
+                    break;
+                }
+                SealStep::Idle => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn close_seal_journal(&mut self, force_close: bool) -> Result<(), StoreError> {
+        let current_day = now() as u64 / 86_400;
+        if self.journal.len() > FILE_HEADER_BYTES as u64
+            && (force_close || self.journal.utc_day() < current_day)
+        {
+            self.journal.roll(self.events.next_seq(), now())?;
+            self.persist_changes()?;
+            self.reader.refresh_now()?;
+        }
+        Ok(())
     }
 
     fn collect_garbage(&mut self) -> Result<(), StoreError> {
@@ -734,7 +907,7 @@ impl Store {
         let mut groups = BTreeMap::new();
         summary.stored += records.len() as u64;
         groups.insert(pack_no, records.into_values().collect::<Vec<_>>());
-        let builds = self.build_groups(groups)?;
+        let builds = self.seal_builder().build(groups)?;
         let first_seq = self.events.next_seq();
         let pack_refs: Vec<Event> = builds
             .iter()

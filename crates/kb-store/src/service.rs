@@ -1,5 +1,7 @@
 use crate::config::{Config, next_seal_epoch};
-use crate::engine::{AppendResult, MAX_APPEND_BYTES, ParsedFrame, Store, decode_append_frames};
+use crate::engine::{
+    AppendResult, MAX_APPEND_BYTES, ParsedFrame, SealBatch, SealStep, Store, decode_append_frames,
+};
 use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -11,7 +13,9 @@ use bytes::{Bytes, BytesMut};
 use kb_core::http::{
     ApiError, InternalAuth, require_internal, serve_all, serve_metrics, shutdown_signal,
 };
-use kb_core::store::{FormatRegistry, Reader, RemoteState, StoreError, encode_append_frame, now};
+use kb_core::store::{
+    FormatRegistry, PackBuild, Reader, RemoteState, StoreError, encode_append_frame, now,
+};
 use serde::Deserialize;
 use std::collections::VecDeque;
 use std::sync::{Arc, RwLock};
@@ -102,6 +106,93 @@ fn run_blocking<R>(operation: impl FnOnce() -> R) -> R {
     }
 }
 
+struct SealJob {
+    batch: SealBatch,
+    task: JoinHandle<Result<Vec<PackBuild>, StoreError>>,
+}
+
+enum SealProgress {
+    Job(SealJob),
+    Finished,
+    Idle,
+}
+
+fn advance_seal(store: &mut Store) -> Result<SealProgress, StoreError> {
+    match store.next_seal_step()? {
+        SealStep::Build(batch) => {
+            let builder = store.seal_builder();
+            let groups = batch.groups.clone();
+            let task = tokio::task::spawn_blocking(move || builder.build(groups));
+            Ok(SealProgress::Job(SealJob { batch, task }))
+        }
+        SealStep::Finish => {
+            store.finish_seal()?;
+            Ok(SealProgress::Finished)
+        }
+        SealStep::Idle => Ok(SealProgress::Idle),
+    }
+}
+
+async fn drive_seal(
+    store: &mut Store,
+    job: &mut Option<SealJob>,
+    waiters: &mut Vec<oneshot::Sender<Result<(), StoreError>>>,
+) -> Result<(), StoreError> {
+    if job.as_ref().is_some_and(|job| job.task.is_finished()) {
+        let active = job.take().expect("finished seal job");
+        let result = active
+            .task
+            .await
+            .map_err(|error| StoreError::invalid(format!("seal task: {error}")));
+        match result {
+            Ok(Ok(builds)) => {
+                if let Err(error) = store.commit_seal_batch(
+                    builds,
+                    &active.batch.sealed_files,
+                    active.batch.sealed_seq,
+                ) {
+                    store.retry_seal_batch(active.batch);
+                    return Err(error);
+                }
+            }
+            Ok(Err(error)) => {
+                store.retry_seal_batch(active.batch);
+                return Err(error);
+            }
+            Err(error) => {
+                store.retry_seal_batch(active.batch);
+                return Err(error);
+            }
+        }
+    }
+    while job.is_none() && store.seal_in_progress() {
+        match advance_seal(store)? {
+            SealProgress::Job(next) => *job = Some(next),
+            SealProgress::Finished | SealProgress::Idle => break,
+        }
+    }
+    if !store.seal_in_progress() {
+        for reply in waiters.drain(..) {
+            let _ = reply.send(Ok(()));
+        }
+    }
+    Ok(())
+}
+
+fn report_seal_error(
+    store: &Store,
+    waiters: &mut Vec<oneshot::Sender<Result<(), StoreError>>>,
+    error: &StoreError,
+) {
+    if store.seal_in_progress() {
+        tracing::error!(%error, "background seal failed; retrying");
+    } else {
+        for reply in waiters.drain(..) {
+            let _ = reply.send(Err(error.clone()));
+        }
+    }
+}
+
 async fn run_writer(mut store: Store, mut receiver: mpsc::Receiver<Command>) {
     if let Err(error) = store.seal_scheduled(false) {
         tracing::error!(%error, "startup sealing failed");
@@ -115,7 +206,17 @@ async fn run_writer(mut store: Store, mut receiver: mpsc::Receiver<Command>) {
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut deferred = VecDeque::new();
+    let mut seal_job = None;
+    let mut seal_waiters = Vec::new();
+    let mut shutdown: Option<oneshot::Sender<Result<(), StoreError>>> = None;
     loop {
+        if shutdown.is_some() && seal_job.is_none() && !store.seal_in_progress() {
+            let result = store.sync_events();
+            if let Some(reply) = shutdown.take() {
+                let _ = reply.send(result);
+            }
+            break;
+        }
         let command = if let Some(command) = deferred.pop_front() {
             Some(command)
         } else {
@@ -125,11 +226,20 @@ async fn run_writer(mut store: Store, mut receiver: mpsc::Receiver<Command>) {
                     if let Err(error) = run_blocking(|| maintenance(&mut store, &seal_at, &mut next_seal, seal_bytes, &mut last_event_sync)) {
                         tracing::error!(%error, "store maintenance failed");
                     }
+                    if let Err(error) = drive_seal(&mut store, &mut seal_job, &mut seal_waiters).await {
+                        report_seal_error(&store, &mut seal_waiters, &error);
+                    }
                     continue;
                 }
             }
         };
         let Some(command) = command else {
+            if seal_job.is_some() || store.seal_in_progress() {
+                if let Err(error) = drive_seal(&mut store, &mut seal_job, &mut seal_waiters).await {
+                    report_seal_error(&store, &mut seal_waiters, &error);
+                }
+                continue;
+            }
             if let Err(error) = store.sync_events() {
                 tracing::error!(%error, "final event sync failed");
             }
@@ -174,13 +284,16 @@ async fn run_writer(mut store: Store, mut receiver: mpsc::Receiver<Command>) {
                     }
                 }
             }
-            Command::Seal { reply } => {
-                let _ = reply.send(run_blocking(|| store.seal_now()));
-            }
-            Command::Shutdown { reply } => {
-                let _ = reply.send(store.sync_events());
-                break;
-            }
+            Command::Seal { reply } => match store.start_seal(true) {
+                Ok(()) => seal_waiters.push(reply),
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            },
+            Command::Shutdown { reply } => shutdown = Some(reply),
+        }
+        if let Err(error) = drive_seal(&mut store, &mut seal_job, &mut seal_waiters).await {
+            report_seal_error(&store, &mut seal_waiters, &error);
         }
     }
 }
