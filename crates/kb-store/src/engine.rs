@@ -88,7 +88,47 @@ pub(crate) struct SealBuilder {
 }
 
 impl SealBuilder {
-    pub(crate) fn build(
+    pub(crate) fn build(&self, journals: Vec<JournalMeta>) -> Result<SealResult, StoreError> {
+        let mut groups = BTreeMap::new();
+        let mut sealed_files = Vec::with_capacity(journals.len());
+        let mut sealed_seq = self.manifest.sealed_seq;
+        for meta in journals {
+            let path = journal_path(&self.paths, meta.first_seq);
+            let scan = scan_journal(&path)?;
+            if scan.error.is_some()
+                || scan.valid_len
+                    != fs::metadata(&path)
+                        .map_err(|e| StoreError::io_at(&path, e))?
+                        .len()
+            {
+                return Err(scan.error.unwrap_or_else(|| {
+                    StoreError::integrity("closed journal has a partial tail")
+                }));
+            }
+            let file = File::open(&path).map_err(|e| StoreError::io_at(&path, e))?;
+            for entry in &scan.entries {
+                let value = entry.read(&file, &path)?;
+                groups
+                    .entry(entry.id.0 >> 16)
+                    .or_insert_with(Vec::new)
+                    .push(value.record);
+            }
+            sealed_seq = sealed_seq.max(
+                scan.entries
+                    .last()
+                    .map_or(meta.first_seq.saturating_sub(1), |entry| entry.seq),
+            );
+            sealed_files.push((meta.first_seq, path));
+        }
+        let builds = self.build_groups(groups)?;
+        Ok(SealResult {
+            builds,
+            sealed_files,
+            sealed_seq,
+        })
+    }
+
+    fn build_groups(
         &self,
         groups: BTreeMap<u32, Vec<Record>>,
     ) -> Result<Vec<PackBuild>, StoreError> {
@@ -107,14 +147,18 @@ impl SealBuilder {
                     let generation = old.as_ref().map_or(1, |old| old.generation() + 1);
                     PackBuilder::new(pack_no, generation).merge(old.as_ref(), records, &paths.packs)
                 })
-                .collect()
+                .collect::<Result<Vec<_>, StoreError>>()
         })
     }
 }
 
 #[derive(Clone)]
 pub(crate) struct SealBatch {
-    pub(crate) groups: BTreeMap<u32, Vec<Record>>,
+    pub(crate) journals: Vec<JournalMeta>,
+}
+
+pub(crate) struct SealResult {
+    pub(crate) builds: Vec<PackBuild>,
     pub(crate) sealed_files: Vec<(u64, PathBuf)>,
     pub(crate) sealed_seq: u64,
 }
@@ -123,10 +167,6 @@ struct SealPlan {
     candidates: VecDeque<JournalMeta>,
     building: BTreeSet<u64>,
     pending: Option<SealBatch>,
-    batch_bytes: u64,
-    groups: BTreeMap<u32, Vec<Record>>,
-    sealed_files: Vec<(u64, PathBuf)>,
-    sealed_seq: u64,
     complete: bool,
 }
 
@@ -572,13 +612,9 @@ impl Store {
                 .filter(|meta| meta.closed && !meta.sealed)
             {
                 if !plan
-                    .sealed_files
+                    .candidates
                     .iter()
-                    .any(|(first_seq, _)| *first_seq == meta.first_seq)
-                    && !plan
-                        .candidates
-                        .iter()
-                        .any(|pending| pending.first_seq == meta.first_seq)
+                    .any(|pending| pending.first_seq == meta.first_seq)
                     && !plan.building.contains(&meta.first_seq)
                 {
                     plan.candidates.push_back(meta.clone());
@@ -597,10 +633,6 @@ impl Store {
                 candidates,
                 building: BTreeSet::new(),
                 pending: None,
-                batch_bytes: 0,
-                groups: BTreeMap::new(),
-                sealed_files: Vec::new(),
-                sealed_seq: self.manifest.sealed_seq,
                 complete: false,
             });
         }
@@ -618,88 +650,24 @@ impl Store {
             return Ok(SealStep::Finish);
         }
         if plan.candidates.is_empty() {
-            if plan.groups.is_empty() && plan.sealed_files.is_empty() {
-                if plan.building.is_empty() {
-                    plan.complete = true;
-                    return Ok(SealStep::Finish);
-                }
-                return Ok(SealStep::Idle);
+            if plan.building.is_empty() {
+                plan.complete = true;
+                return Ok(SealStep::Finish);
             }
-            let sealed_files = std::mem::take(&mut plan.sealed_files);
-            let sealed_seq = plan.sealed_seq;
-            plan.building
-                .extend(sealed_files.iter().map(|(first_seq, _)| *first_seq));
-            return Ok(SealStep::Build(SealBatch {
-                groups: std::mem::take(&mut plan.groups),
-                sealed_files,
-                sealed_seq,
-            }));
+            return Ok(SealStep::Idle);
         }
-        let meta = plan.candidates.front().cloned().expect("seal candidate");
-        if plan.batch_bytes > 0 && plan.batch_bytes.saturating_add(meta.size) > SEAL_BATCH_BYTES {
-            let sealed_files = std::mem::take(&mut plan.sealed_files);
-            let sealed_seq = plan.sealed_seq;
-            plan.building
-                .extend(sealed_files.iter().map(|(first_seq, _)| *first_seq));
-            plan.batch_bytes = 0;
-            return Ok(SealStep::Build(SealBatch {
-                groups: std::mem::take(&mut plan.groups),
-                sealed_files,
-                sealed_seq,
-            }));
+        let mut journals = Vec::new();
+        let mut bytes = 0_u64;
+        while let Some(meta) = plan.candidates.front() {
+            if !journals.is_empty() && bytes.saturating_add(meta.size) > SEAL_BATCH_BYTES {
+                break;
+            }
+            let meta = plan.candidates.pop_front().expect("seal candidate");
+            bytes = bytes.saturating_add(meta.size);
+            plan.building.insert(meta.first_seq);
+            journals.push(meta);
         }
-        let path = journal_path(&self.paths, meta.first_seq);
-        let scan = scan_journal(&path)?;
-        if scan.error.is_some()
-            || scan.valid_len
-                != fs::metadata(&path)
-                    .map_err(|e| StoreError::io_at(&path, e))?
-                    .len()
-        {
-            return Err(scan
-                .error
-                .unwrap_or_else(|| StoreError::integrity("closed journal has a partial tail")));
-        }
-        let file = File::open(&path).map_err(|e| StoreError::io_at(&path, e))?;
-        for entry in &scan.entries {
-            let value = entry.read(&file, &path)?;
-            plan.groups
-                .entry(entry.id.0 >> 16)
-                .or_default()
-                .push(value.record);
-        }
-        plan.sealed_seq = plan.sealed_seq.max(
-            scan.entries
-                .last()
-                .map_or(meta.first_seq.saturating_sub(1), |entry| entry.seq),
-        );
-        plan.sealed_files.push((meta.first_seq, path));
-        plan.batch_bytes = plan.batch_bytes.saturating_add(meta.size);
-        plan.candidates.pop_front();
-        Ok(SealStep::Idle)
-    }
-
-    pub(crate) fn build_seal_batch(
-        &self,
-        groups: BTreeMap<u32, Vec<Record>>,
-    ) -> Result<Vec<PackBuild>, StoreError> {
-        let manifest = &self.manifest;
-        let paths = &self.paths;
-        self.pool.install(|| {
-            groups
-                .into_par_iter()
-                .map(|(pack_no, records)| {
-                    let old = manifest
-                        .packs
-                        .iter()
-                        .find(|meta| meta.n == pack_no)
-                        .map(|meta| PackHandle::open(&paths.pack(meta.n, meta.generation)))
-                        .transpose()?;
-                    let generation = old.as_ref().map_or(1, |old| old.generation() + 1);
-                    PackBuilder::new(pack_no, generation).merge(old.as_ref(), records, &paths.packs)
-                })
-                .collect()
-        })
+        Ok(SealStep::Build(SealBatch { journals }))
     }
 
     pub(crate) fn commit_seal_batch(
@@ -756,8 +724,8 @@ impl Store {
         loop {
             match self.next_seal_step()? {
                 SealStep::Build(batch) => {
-                    let builds = self.build_seal_batch(batch.groups)?;
-                    self.commit_seal_batch(builds, &batch.sealed_files, batch.sealed_seq)?;
+                    let result = self.seal_builder().build(batch.journals)?;
+                    self.commit_seal_batch(result.builds, &result.sealed_files, result.sealed_seq)?;
                 }
                 SealStep::Finish => {
                     self.finish_seal()?;
@@ -907,7 +875,7 @@ impl Store {
         let mut groups = BTreeMap::new();
         summary.stored += records.len() as u64;
         groups.insert(pack_no, records.into_values().collect::<Vec<_>>());
-        let builds = self.seal_builder().build(groups)?;
+        let builds = self.seal_builder().build_groups(groups)?;
         let first_seq = self.events.next_seq();
         let pack_refs: Vec<Event> = builds
             .iter()

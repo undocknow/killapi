@@ -1,6 +1,7 @@
 use crate::config::{Config, next_seal_epoch};
 use crate::engine::{
-    AppendResult, MAX_APPEND_BYTES, ParsedFrame, SealBatch, SealStep, Store, decode_append_frames,
+    AppendResult, MAX_APPEND_BYTES, ParsedFrame, SealBatch, SealResult, SealStep, Store,
+    decode_append_frames,
 };
 use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Query, Request, State};
@@ -13,9 +14,7 @@ use bytes::{Bytes, BytesMut};
 use kb_core::http::{
     ApiError, InternalAuth, require_internal, serve_all, serve_metrics, shutdown_signal,
 };
-use kb_core::store::{
-    FormatRegistry, PackBuild, Reader, RemoteState, StoreError, encode_append_frame, now,
-};
+use kb_core::store::{FormatRegistry, Reader, RemoteState, StoreError, encode_append_frame, now};
 use serde::Deserialize;
 use std::collections::VecDeque;
 use std::sync::{Arc, RwLock};
@@ -108,7 +107,7 @@ fn run_blocking<R>(operation: impl FnOnce() -> R) -> R {
 
 struct SealJob {
     batch: SealBatch,
-    task: JoinHandle<Result<Vec<PackBuild>, StoreError>>,
+    task: JoinHandle<Result<SealResult, StoreError>>,
 }
 
 enum SealProgress {
@@ -121,8 +120,8 @@ fn advance_seal(store: &mut Store) -> Result<SealProgress, StoreError> {
     match store.next_seal_step()? {
         SealStep::Build(batch) => {
             let builder = store.seal_builder();
-            let groups = batch.groups.clone();
-            let task = tokio::task::spawn_blocking(move || builder.build(groups));
+            let journals = batch.journals.clone();
+            let task = tokio::task::spawn_blocking(move || builder.build(journals));
             Ok(SealProgress::Job(SealJob { batch, task }))
         }
         SealStep::Finish => {
@@ -145,12 +144,10 @@ async fn drive_seal(
             .await
             .map_err(|error| StoreError::invalid(format!("seal task: {error}")));
         match result {
-            Ok(Ok(builds)) => {
-                if let Err(error) = store.commit_seal_batch(
-                    builds,
-                    &active.batch.sealed_files,
-                    active.batch.sealed_seq,
-                ) {
+            Ok(Ok(result)) => {
+                if let Err(error) =
+                    store.commit_seal_batch(result.builds, &result.sealed_files, result.sealed_seq)
+                {
                     store.retry_seal_batch(active.batch);
                     return Err(error);
                 }
@@ -309,7 +306,7 @@ fn maintenance(
         store.sync_events()?;
         *last_event_sync = tokio::time::Instant::now();
     }
-    let size_triggered = store.unsealed_bytes() > seal_bytes;
+    let size_triggered = store.unsealed_bytes() > seal_bytes && !store.seal_in_progress();
     if size_triggered || now() as u64 >= *next_seal {
         store.seal_scheduled(size_triggered)?;
         *next_seal = next_seal_epoch(now(), seal_at)
