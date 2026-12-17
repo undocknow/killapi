@@ -52,7 +52,7 @@ impl Default for Config {
             max_lifetime_secs: 3_300,
             heartbeat_secs: 15,
             max_since_age_hours: 168,
-            poll_interval_ms: 200,
+            poll_interval_ms: 20,
             broadcast_capacity: 10_000,
         }
     }

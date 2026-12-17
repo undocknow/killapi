@@ -16,5 +16,5 @@ client_queue_frames = 64
 max_lifetime_secs = 3300
 heartbeat_secs = 15
 max_since_age_hours = 168
-poll_interval_ms = 200
+poll_interval_ms = 20
 broadcast_capacity = 10000
