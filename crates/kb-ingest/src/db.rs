@@ -552,49 +552,71 @@ impl Database {
         now_ms: i64,
         attempts: u32,
     ) -> Result<bool, sqlx::Error> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let removed = sqlx::query("DELETE FROM queue WHERE id = ? AND claim = ?")
-            .bind(item.id)
-            .bind(item.claim)
-            .execute(&mut *tx)
+        Ok(self
+            .resolve_batch(&[(item, terminal, attempts)], now_ms)
             .await?
-            .rows_affected();
-        if removed == 0 {
-            return Ok(false);
+            == 1)
+    }
+
+    pub async fn resolve_batch(
+        &self,
+        items: &[(&QueueItem, Terminal, u32)],
+        now_ms: i64,
+    ) -> Result<usize, sqlx::Error> {
+        if items.is_empty() {
+            return Ok(0);
         }
-        match terminal {
-            Terminal::Success => {
-                sqlx::query("DELETE FROM failed WHERE id = ?")
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut removed = 0_usize;
+        let mut lanes = [0_i64; 4];
+        for (item, terminal, attempts) in items {
+            let deleted = sqlx::query("DELETE FROM queue WHERE id = ? AND claim = ?")
+                .bind(item.id)
+                .bind(item.claim)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+            if deleted == 0 {
+                continue;
+            }
+            match *terminal {
+                Terminal::Success => {
+                    sqlx::query("DELETE FROM failed WHERE id = ?")
+                        .bind(item.id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                Terminal::Failed(reason) => {
+                    sqlx::query(
+                        "INSERT INTO failed (id, reason, at, attempts) VALUES (?, ?, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET reason = excluded.reason, at = excluded.at, attempts = excluded.attempts",
+                    )
                     .bind(item.id)
+                    .bind(reason as i64)
+                    .bind(now_ms / 1_000)
+                    .bind(*attempts as i64)
                     .execute(&mut *tx)
                     .await?;
+                }
             }
-            Terminal::Failed(reason) => {
-                sqlx::query(
-                    "INSERT INTO failed (id, reason, at, attempts) VALUES (?, ?, ?, ?)
-                     ON CONFLICT(id) DO UPDATE SET reason = excluded.reason, at = excluded.at, attempts = excluded.attempts",
-                )
-                .bind(item.id)
-                .bind(reason as i64)
-                .bind(now_ms / 1_000)
-                .bind(attempts as i64)
-                .execute(&mut *tx)
-                .await?;
+            if let Some(principal) = item.principal.as_deref() {
+                let bad = matches!(*terminal, Terminal::Failed(FailReason::BadPair));
+                match item.lane {
+                    1 => update_api_ring(&mut tx, principal, bad, now_ms).await?,
+                    3 => update_peer_ring(&mut tx, principal, bad, now_ms).await?,
+                    _ => {}
+                }
             }
-        }
-        if let Some(principal) = item.principal.as_deref() {
-            let bad = matches!(terminal, Terminal::Failed(FailReason::BadPair));
-            match item.lane {
-                1 => update_api_ring(&mut tx, principal, bad, now_ms).await?,
-                3 => update_peer_ring(&mut tx, principal, bad, now_ms).await?,
-                _ => {}
-            }
+            lanes[item.lane as usize] += 1;
+            removed += 1;
         }
         tx.commit().await?;
-        if removed != 0 {
-            self.stats.adjust(item.lane, -1);
+        for (lane, count) in lanes.into_iter().enumerate() {
+            if count > 0 {
+                self.stats.adjust(lane as i64, -count);
+            }
         }
-        Ok(true)
+        Ok(removed)
     }
 
     pub async fn queue_status(&self, id: u32) -> Result<Option<QueueStatus>, sqlx::Error> {

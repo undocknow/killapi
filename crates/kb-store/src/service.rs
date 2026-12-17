@@ -91,6 +91,17 @@ impl WriterHandle {
     }
 }
 
+fn run_blocking<R>(operation: impl FnOnce() -> R) -> R {
+    if matches!(
+        tokio::runtime::Handle::current().runtime_flavor(),
+        tokio::runtime::RuntimeFlavor::MultiThread
+    ) {
+        tokio::task::block_in_place(operation)
+    } else {
+        operation()
+    }
+}
+
 async fn run_writer(mut store: Store, mut receiver: mpsc::Receiver<Command>) {
     if let Err(error) = store.seal_scheduled(false) {
         tracing::error!(%error, "startup sealing failed");
@@ -111,7 +122,7 @@ async fn run_writer(mut store: Store, mut receiver: mpsc::Receiver<Command>) {
             tokio::select! {
                 command = receiver.recv() => command,
                 _ = tick.tick() => {
-                    if let Err(error) = maintenance(&mut store, &seal_at, &mut next_seal, seal_bytes, &mut last_event_sync).await {
+                    if let Err(error) = run_blocking(|| maintenance(&mut store, &seal_at, &mut next_seal, seal_bytes, &mut last_event_sync)) {
                         tracing::error!(%error, "store maintenance failed");
                     }
                     continue;
@@ -150,7 +161,7 @@ async fn run_writer(mut store: Store, mut receiver: mpsc::Receiver<Command>) {
                         break;
                     }
                 }
-                match store.append_batch(batches) {
+                match run_blocking(|| store.append_batch(batches)) {
                     Ok(results) => {
                         for (reply, result) in replies.into_iter().zip(results) {
                             let _ = reply.send(Ok(result));
@@ -164,7 +175,7 @@ async fn run_writer(mut store: Store, mut receiver: mpsc::Receiver<Command>) {
                 }
             }
             Command::Seal { reply } => {
-                let _ = reply.send(store.seal_now());
+                let _ = reply.send(run_blocking(|| store.seal_now()));
             }
             Command::Shutdown { reply } => {
                 let _ = reply.send(store.sync_events());
@@ -174,7 +185,7 @@ async fn run_writer(mut store: Store, mut receiver: mpsc::Receiver<Command>) {
     }
 }
 
-async fn maintenance(
+fn maintenance(
     store: &mut Store,
     seal_at: &str,
     next_seal: &mut u64,

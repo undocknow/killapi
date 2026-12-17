@@ -747,27 +747,48 @@ impl Connection {
         metrics::counter!("kb_stream_lagged_total").increment(1);
         self.close_with(lagged_frame(self.last_event_id));
     }
+}
 
-    fn send_event(&mut self, event: Arc<StreamEvent>) -> bool {
+enum SendStatus {
+    Sent,
+    Full,
+    Closed,
+}
+
+impl Connection {
+    fn note_queue_full(&self) {
+        self.counters.queue_full.fetch_add(1, Ordering::Relaxed);
+        metrics::counter!("kb_stream_queue_full_total").increment(1);
+    }
+
+    fn try_send_event(&mut self, event: Arc<StreamEvent>) -> SendStatus {
         if event.seq <= self.cursor {
-            return true;
+            return SendStatus::Sent;
         }
-        self.cursor = event.seq;
         if !self.filter.matches(&event.filter) {
-            return true;
+            self.cursor = event.seq;
+            return SendStatus::Sent;
         }
         match self.tx.try_send(self.frame(&event)) {
             Ok(()) => {
+                self.cursor = event.seq;
                 self.last_event_id = event.seq;
-                true
+                SendStatus::Sent
             }
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                self.counters.queue_full.fetch_add(1, Ordering::Relaxed);
-                metrics::counter!("kb_stream_queue_full_total").increment(1);
+            Err(mpsc::error::TrySendError::Full(_)) => SendStatus::Full,
+            Err(mpsc::error::TrySendError::Closed(_)) => SendStatus::Closed,
+        }
+    }
+
+    fn send_event(&mut self, event: Arc<StreamEvent>) -> bool {
+        match self.try_send_event(event) {
+            SendStatus::Sent => true,
+            SendStatus::Full => {
+                self.note_queue_full();
                 self.lagged();
                 false
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => false,
+            SendStatus::Closed => false,
         }
     }
 
@@ -851,7 +872,7 @@ impl Shard {
                 event = self.receiver.recv() => {
                     match event {
                         Ok(event) => {
-                            self.handle_event(event);
+                            self.handle_event(event).await;
                             // Let connection writers drain before the next burst event fills their queues.
                             tokio::task::yield_now().await;
                         }
@@ -881,28 +902,52 @@ impl Shard {
         }
     }
 
-    fn handle_event(&mut self, event: Arc<StreamEvent>) {
+    async fn handle_event(&mut self, event: Arc<StreamEvent>) {
         let started = Instant::now();
+        let mut retry = Vec::new();
         self.connections.retain(|_, connection| {
             if !connection.ready {
                 if event.seq <= connection.replay_end {
                     return true;
                 }
                 if connection.pending.len() >= connection.max_pending {
-                    connection
-                        .counters
-                        .queue_full
-                        .fetch_add(1, Ordering::Relaxed);
-                    metrics::counter!("kb_stream_queue_full_total").increment(1);
+                    connection.note_queue_full();
                     connection.lagged();
                     return false;
                 }
                 connection.pending.push_back(Arc::clone(&event));
                 true
             } else {
-                connection.send_event(Arc::clone(&event))
+                match connection.try_send_event(Arc::clone(&event)) {
+                    SendStatus::Sent => true,
+                    SendStatus::Full => {
+                        retry.push((connection.id, Arc::clone(&event)));
+                        true
+                    }
+                    SendStatus::Closed => false,
+                }
             }
         });
+        if !retry.is_empty() {
+            tokio::task::yield_now().await;
+            for (id, event) in retry {
+                let remove = match self.connections.get_mut(&id) {
+                    Some(connection) => match connection.try_send_event(event) {
+                        SendStatus::Sent => false,
+                        SendStatus::Full => {
+                            connection.note_queue_full();
+                            connection.lagged();
+                            true
+                        }
+                        SendStatus::Closed => true,
+                    },
+                    None => false,
+                };
+                if remove {
+                    self.connections.remove(&id);
+                }
+            }
+        }
         self.counters.record_fanout(started.elapsed());
     }
 
@@ -924,11 +969,7 @@ impl Shard {
                     true
                 }
                 Err(mpsc::error::TrySendError::Full(_)) => {
-                    connection
-                        .counters
-                        .queue_full
-                        .fetch_add(1, Ordering::Relaxed);
-                    metrics::counter!("kb_stream_queue_full_total").increment(1);
+                    connection.note_queue_full();
                     connection.lagged();
                     false
                 }

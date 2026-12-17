@@ -10,7 +10,7 @@ use kb_core::ids::Hash20;
 use kb_core::store::{IoPool, LocalStore, StoreView};
 use kb_ingest::api::{internal_router, public_router};
 use kb_ingest::config::{Config, EsiConfig};
-use kb_ingest::db::{Database, FailReason, Source};
+use kb_ingest::db::{Database, FailReason, Source, Terminal};
 use kb_ingest::{Ingest, start};
 use kb_store::service::{WriterHandle, router as store_router};
 use kb_store::{Config as StoreConfig, ParsedFrame, Store};
@@ -1186,4 +1186,41 @@ async fn store_503_and_low_esi_remaining_pause_then_resume() {
     workers.shutdown().await;
     proxy_task.abort();
     fixture.stop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn batch_resolve_preserves_claims_and_lane_counts() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Database::open(&temp.path().join("ingest.sqlite3"), 100)
+        .await
+        .unwrap();
+    for id in [1, 2, 3] {
+        db.enqueue(id, hash(id), Source::Gapfill, None, 0)
+            .await
+            .unwrap();
+    }
+    let first = db.claim_next(0, true, true, 1_000).await.unwrap().unwrap();
+    let second = db.claim_next(0, true, true, 1_000).await.unwrap().unwrap();
+    let third = db.claim_next(0, true, true, 1_000).await.unwrap().unwrap();
+    let mut wrong_claim = second.clone();
+    wrong_claim.claim += 1;
+
+    let removed = db
+        .resolve_batch(
+            &[
+                (&first, Terminal::Success, 0),
+                (&wrong_claim, Terminal::Failed(FailReason::BadBody), 1),
+                (&third, Terminal::Success, 0),
+            ],
+            1_000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(removed, 2);
+    assert_eq!(db.depth().await.unwrap(), 1);
+    assert_eq!(db.lane_stats(1_000).await.unwrap()[2].depth, 1);
+    assert!(db.failed_status(first.id_u32()).await.unwrap().is_none());
+    assert!(db.failed_status(second.id_u32()).await.unwrap().is_none());
+    assert!(db.failed_status(third.id_u32()).await.unwrap().is_none());
+    db.close().await;
 }

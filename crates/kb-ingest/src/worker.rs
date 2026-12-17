@@ -455,7 +455,8 @@ async fn flush_batch(ingest: &Arc<Ingest>, batch: Vec<Accepted>) {
     };
     match results {
         Some(results) => {
-            for (accepted, result) in batch.into_iter().zip(results) {
+            let mut resolved = Vec::with_capacity(batch.len());
+            for (accepted, result) in batch.iter().zip(results) {
                 let terminal = match result.status.as_str() {
                     "stored" | "duplicate" | "conflict" => Terminal::Success,
                     "invalid" => Terminal::Failed(FailReason::BadBody),
@@ -467,12 +468,16 @@ async fn flush_batch(ingest: &Arc<Ingest>, batch: Vec<Accepted>) {
                             accepted.item.attempts as u32,
                         )
                         .await;
-                        let _ = accepted.done.send(());
                         continue;
                     }
                 };
                 metrics::counter!("kb_ingest_store_appends_total", "result" => result.status).increment(1);
-                resolve(ingest, &accepted.item, terminal, accepted.item.attempts as u32).await;
+                resolved.push((&accepted.item, terminal, accepted.item.attempts as u32));
+            }
+            if let Err(error) = ingest.db.resolve_batch(&resolved, ingest.now_ms()).await {
+                tracing::warn!(%error, "resolve store append batch");
+            }
+            for accepted in batch {
                 let _ = accepted.done.send(());
             }
         }
