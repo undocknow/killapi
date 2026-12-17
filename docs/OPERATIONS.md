@@ -145,7 +145,7 @@ For more than 50,000 connections, run additional `kb-stream` instances with dist
 
 ## Scheduled maintenance
 
-- `kb-store` seals journals internally; no separate seal timer is required.
+- `kb-store` seals journals internally; no separate seal timer is required. Pack builds use zstd level 3 and 64 MiB journal batches so sustained backfills do not spend most of their time in level-19 compression. The production block cache is 128 MiB; keep the 600 MiB store memory cap in mind when increasing it.
 - `kb-admin-schema-watch.timer` runs daily and records the ESI schema hash. Review a changed report before changing `esi.compat_date`; every record retains its effective compatibility date.
 - `kb-admin-dims.timer` runs weekly, downloads the SDE conditionally, and then runs `kb-olap dims load`. Geography and ship-group dimensions are as of the SDE at load time.
 - `kb-cloudflare-ips.timer` runs daily, atomically updates the trusted ranges, validates nginx, and reloads it.

@@ -4,6 +4,7 @@ use super::{
 };
 use crate::ids::{Hash20, KillId};
 use bytes::{Bytes, BytesMut};
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -18,7 +19,8 @@ use xxhash_rust::xxh3::xxh3_64;
 const HEADER_MAGIC: &[u8; 4] = b"KMP1";
 const FOOTER_MAGIC: &[u8; 4] = b"KMPF";
 const VERSION: u16 = 1;
-const DEFAULT_ZSTD_LEVEL: i32 = 19;
+// Fast enough for sustained ingest; zstd 19 serializes seal batches for too long.
+const DEFAULT_ZSTD_LEVEL: i32 = 3;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -521,12 +523,12 @@ impl PackBuilder {
 
         let mut table = [RawBlockEntry::default(); PACK_SLOTS];
         let mut bitmap = [0_u8; PACK_BITMAP_BYTES];
-        for slot in 0..PACK_SLOTS {
-            let offset = writer.checked_u32()?;
-            if let Some(new_records) = touched.get(&slot) {
+        let blocks = touched
+            .par_iter()
+            .map(|(slot, new_records)| {
                 let mut merged = BTreeMap::new();
-                if let Some(old) = old.filter(|old| old.table[slot].len != 0) {
-                    for record in old.load_block(slot)?.records() {
+                if let Some(old) = old.filter(|old| old.table[*slot].len != 0) {
+                    for record in old.load_block(*slot)?.records() {
                         merged.insert((record.id.0 & 0xff) as u8, record);
                     }
                 }
@@ -545,6 +547,14 @@ impl PackBuilder {
                 let records: Vec<Record> = merged.into_values().collect();
                 let encoded = Block::encode(&records)?;
                 let compressed = compress_block(&encoded, self.zstd_level)?;
+                Ok::<_, StoreError>((*slot, compressed, records))
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let mut blocks = blocks.into_iter().peekable();
+        for slot in 0..PACK_SLOTS {
+            let offset = writer.checked_u32()?;
+            if blocks.peek().is_some_and(|(index, _, _)| *index == slot) {
+                let (_, compressed, records) = blocks.next().expect("touched block");
                 writer.write_all(&compressed)?;
                 table[slot] = RawBlockEntry {
                     offset,

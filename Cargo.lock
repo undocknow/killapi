@@ -2573,6 +2573,7 @@ dependencies = [
  "parking_lot",
  "proptest",
  "rand 0.9.5",
+ "rayon",
  "reqwest",
  "rustix",
  "serde",

@@ -250,7 +250,7 @@ impl Database {
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(30));
         let pool = SqlitePoolOptions::new()
-            .max_connections(4)
+            .max_connections(16)
             // Paused clocks can advance 200 seconds while the SQLite blocking
             // worker and test/worker tasks share pooled connections.
             .acquire_timeout(Duration::from_secs(300))

@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 const COMPATIBILITY_DATE: HeaderName = HeaderName::from_static("x-compatibility-date");
 const RATELIMIT_REMAINING: HeaderName = HeaderName::from_static("x-ratelimit-remaining");
 const ERROR_LIMIT_RESET: HeaderName = HeaderName::from_static("x-esi-error-limit-reset");
-const MAX_APPEND_ITEMS: usize = 32;
+const MAX_APPEND_ITEMS: usize = 256;
 const MAX_APPEND_BYTES: usize = 32 * 1024 * 1024;
 const LEASE_MS: i64 = 120_000;
 const STORE_REQUEUE_MS: i64 = 30_000;

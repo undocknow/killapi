@@ -28,6 +28,7 @@ metrics-exporter-prometheus.workspace = true
 moka.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
+rayon.workspace = true
 reqwest.workspace = true
 rustix.workspace = true
 serde.workspace = true

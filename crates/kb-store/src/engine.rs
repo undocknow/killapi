@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 
 pub const MAX_APPEND_FRAMES: usize = 1_000;
 pub const MAX_APPEND_BYTES: usize = 32 * 1024 * 1024;
-const SEAL_BATCH_BYTES: u64 = 128 * 1024 * 1024;
+const SEAL_BATCH_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct ParsedFrame {
