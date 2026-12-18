@@ -2,7 +2,7 @@ use crate::{
     etl::Etl,
     search::{SearchOrder, SearchParams, execute},
 };
-use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt};
 use kb_core::{
     compat::{CompatBuilder, CompatRecord},
     http::ApiError,
@@ -16,12 +16,14 @@ async fn load_records(
     builder: &CompatBuilder,
     summaries: Vec<KillmailSummary>,
 ) -> Result<Vec<CompatRecord>, ApiError> {
-    let records = join_all(summaries.into_iter().map(|summary| async move {
+    let records = stream::iter(summaries.into_iter().map(|summary| async move {
         let Ok(id) = u32::try_from(summary.killmail_id) else {
             return Ok(None);
         };
         builder.load(store, id).await.map_err(store_error)
     }))
+    .buffered(16)
+    .collect::<Vec<_>>()
     .await;
     let mut output = Vec::with_capacity(records.len());
     for record in records {
