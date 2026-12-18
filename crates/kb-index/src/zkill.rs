@@ -764,28 +764,47 @@ fn parse_entity_kind(kind: &str) -> Option<EntityKind> {
     })
 }
 
-async fn prices(Path(type_id): Path<String>) -> Response {
+async fn prices(State(state): State<AppState>, Path(type_id): Path<String>) -> Response {
     let id = match parse_id(&type_id) {
         Ok(id) => id,
         Err(error) => return error_response(error),
     };
-    json_response(
-        json!({ "typeID": id, "currentPrice": 0.01 }),
-        false,
-        CacheControl::public(3600),
-    )
+    let mut values = Map::new();
+    for date in state.compat.prices().dates().unwrap_or_default() {
+        if let Some(price) = state.compat.prices().price_for_date(id, &date) {
+            values.insert(date, json!(price));
+        }
+    }
+    values.insert(
+        "currentPrice".into(),
+        json!(
+            state
+                .compat
+                .prices()
+                .current_price(id, now_seconds())
+                .unwrap_or(0.01)
+        ),
+    );
+    json_response(Value::Object(values), false, CacheControl::public(3600))
 }
 
-async fn prices_date(Path(date): Path<String>) -> Response {
+async fn prices_date(State(state): State<AppState>, Path(date): Path<String>) -> Response {
     let now = now_seconds();
     if parse_date(&date).is_none_or(|(start, _)| start > now) {
         return error_response("date is not a valid UTC date");
     }
-    json_response(
-        Value::Object(Map::new()),
-        false,
-        CacheControl::public(28_800),
-    )
+    let prices = state
+        .compat
+        .prices()
+        .load_day(&date)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let values = prices
+        .into_iter()
+        .map(|(id, price)| (id.to_string(), json!(price)))
+        .collect();
+    json_response(Value::Object(values), false, CacheControl::public(28_800))
 }
 
 async fn version() -> Response {

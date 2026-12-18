@@ -6,6 +6,7 @@ use serde::Serialize;
 
 const SECONDS_PER_DAY: u64 = 86_400;
 const MAX_PAGE_SIZE: i32 = 1_000;
+const DEFAULT_LOOKBACK_DAYS: u64 = 7;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
@@ -421,15 +422,23 @@ pub fn compile_killmails(
     let first = page_size(first)?;
     let mut builder = FilterBuilder::new(Base::Kills, max_window_days);
     builder.add_filter(filter)?;
+    if after.is_none() && filter.is_none_or(|filter| filter.time.is_none()) {
+        // The table is ordered by (time, id), not by id alone. Keep the
+        // first page in the newest partition range; cursor pages use the
+        // exact cursor time below and can still reach the complete history.
+        builder.conditions.push(format!(
+            "k.killmail_time >= (SELECT max(killmail_time) FROM kb.kills) - INTERVAL {DEFAULT_LOOKBACK_DAYS} DAY"
+        ));
+    }
     if let Some(after) = after {
         let value = builder.sql.u32(nonnegative(after, "after")?);
         let operator = match order {
             Order::Desc => "<",
             Order::Asc => ">",
         };
-        builder
-            .conditions
-            .push(format!("k.killmail_id {operator} {value}"));
+        builder.conditions.push(format!(
+            "(k.killmail_time, k.killmail_id) {operator} (SELECT (k.killmail_time, k.killmail_id) FROM kb.kills AS k WHERE k.killmail_id = {value} LIMIT 1)"
+        ));
     }
     let limit = builder.sql.u32(first + 1);
     let direction = match order {
@@ -439,7 +448,7 @@ pub fn compile_killmails(
     let where_clause = builder.where_clause();
     let mut result = builder.finish();
     result.sql = format!(
-        "SELECT {KILL_SELECT} FROM kb.kills AS k {where_clause} ORDER BY k.killmail_id {direction} LIMIT {limit} FORMAT JSONEachRow"
+        "SELECT {KILL_SELECT} FROM kb.kills AS k {where_clause} ORDER BY k.killmail_time {direction}, k.killmail_id {direction} LIMIT {limit} FORMAT JSONEachRow"
     );
     Ok(result)
 }
@@ -675,9 +684,27 @@ mod tests {
                 .sql
                 .contains("has({p2:Array(UInt32)}, k.solar_system_id)")
         );
-        assert!(query.sql.contains("k.killmail_id < {p4:UInt32}"));
+        assert!(query.sql.contains("(k.killmail_time, k.killmail_id) <"));
+        assert!(
+            query
+                .sql
+                .contains("ORDER BY k.killmail_time DESC, k.killmail_id DESC")
+        );
         assert!(query.params.iter().all(|param| !param.name.contains(';')));
         assert!(!query.sql.contains("42"));
+    }
+
+    #[test]
+    fn default_page_uses_recent_partition_window() {
+        let query = compile_killmails(None, 10, None, Order::Desc, 366).unwrap();
+        assert!(query.sql.contains(
+            "k.killmail_time >= (SELECT max(killmail_time) FROM kb.kills) - INTERVAL 7 DAY"
+        ));
+        assert!(
+            query
+                .sql
+                .contains("ORDER BY k.killmail_time DESC, k.killmail_id DESC")
+        );
     }
 
     #[test]
@@ -704,7 +731,11 @@ mod tests {
         );
         assert!(query.sql.contains("a.ship_type_id"));
         assert!(query.sql.contains("a.character_id"));
-        assert!(query.sql.contains("ORDER BY k.killmail_id ASC"));
+        assert!(
+            query
+                .sql
+                .contains("ORDER BY k.killmail_time ASC, k.killmail_id ASC")
+        );
     }
 
     #[test]

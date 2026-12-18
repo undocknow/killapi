@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use kb_core::prices::{PriceHistory, date_range};
 use kb_index::{
     config::Config,
     etl::{Etl, open_store},
@@ -26,6 +27,14 @@ struct Cli {
 enum Command {
     Serve,
     Rebuild,
+    Prices {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long, default_value = "https://zkillboard.com")]
+        source: String,
+    },
 }
 
 #[tokio::main]
@@ -52,6 +61,21 @@ async fn main() -> ExitCode {
                 let store = open_store(&config)?;
                 let etl = Etl::open(config.clone(), store, load_dims(&config)?)?;
                 etl.bulk().await
+            }
+            .await
+        }
+        Command::Prices { from, to, source } => {
+            async {
+                let history = PriceHistory::new(config.data_dir.join("prices"));
+                let client = reqwest::Client::builder()
+                    .user_agent("killapi/0.0.0")
+                    .timeout(std::time::Duration::from_secs(60))
+                    .build()?;
+                for date in date_range(&from, to.as_deref().unwrap_or(&from))? {
+                    let count = history.download_day(&client, &source, &date).await?;
+                    tracing::info!(%date, count, "downloaded daily price history");
+                }
+                Ok(())
             }
             .await
         }

@@ -1,6 +1,7 @@
 use crate::{
     dims::Dims,
     extract::{ExtractError, Extracted, ExtractorRegistry},
+    prices::{PriceHistory, is_fitted_flag, value_item},
     store::{FormatInfo, Record, StoreError, StoreView},
     time::rfc3339,
 };
@@ -16,6 +17,7 @@ pub struct CompatBuilder {
     dims: Arc<Dims>,
     extractors: ExtractorRegistry,
     formats: Arc<Mutex<HashMap<u16, FormatInfo>>>,
+    prices: PriceHistory,
 }
 
 #[derive(Clone, Debug)]
@@ -103,15 +105,24 @@ impl Space {
 
 impl CompatBuilder {
     pub fn new(dims: Arc<Dims>) -> Self {
+        Self::with_prices(dims, PriceHistory::new("/var/lib/killapi/prices"))
+    }
+
+    pub fn with_prices(dims: Arc<Dims>, prices: PriceHistory) -> Self {
         Self {
             dims,
             extractors: ExtractorRegistry::new(),
             formats: Arc::new(Mutex::new(HashMap::new())),
+            prices,
         }
     }
 
     pub fn dims(&self) -> &Arc<Dims> {
         &self.dims
+    }
+
+    pub fn prices(&self) -> &PriceHistory {
+        &self.prices
     }
 
     pub async fn load(
@@ -161,7 +172,7 @@ impl CompatBuilder {
     pub fn build(&self, record: Record, format: FormatInfo) -> Result<CompatRecord, ExtractError> {
         let extracted = self.extractors.extract(&format, &record.body, &self.dims)?;
         let space = Space::classify(&self.dims, extracted.system, extracted.region);
-        let zkb = make_zkb(&self.dims, &record, &extracted, space);
+        let zkb = make_zkb(&self.dims, &self.prices, &record, &extracted, space);
         Ok(CompatRecord {
             record,
             format,
@@ -225,7 +236,46 @@ fn attacker_has_group(dims: &Dims, extracted: &Extracted, group_id: u32) -> bool
         .any(|attacker| is_ship_type_in_group(dims, attacker.ship_type, group_id))
 }
 
-fn make_zkb(dims: &Dims, record: &Record, extracted: &Extracted, space: Space) -> Zkb {
+fn make_zkb(
+    dims: &Dims,
+    prices: &PriceHistory,
+    record: &Record,
+    extracted: &Extracted,
+    space: Space,
+) -> Zkb {
+    let ship_value = prices.price_or_default(Some(extracted.victim.ship_type), extracted.time);
+    let mut fitted_value = 0.0;
+    let mut dropped_value = 0.0;
+    let mut destroyed_value = 0.0;
+    let mut total_droppable_value = 0.0;
+    for item in &extracted.items {
+        let quantity = item.quantity_dropped.unwrap_or(0) + item.quantity_destroyed.unwrap_or(0);
+        let value = value_item(
+            prices,
+            extracted.time,
+            item.item_type,
+            item.singleton,
+            quantity,
+        );
+        if is_fitted_flag(item.flag) {
+            fitted_value += value;
+        }
+        dropped_value += value_item(
+            prices,
+            extracted.time,
+            item.item_type,
+            item.singleton,
+            item.quantity_dropped.unwrap_or(0),
+        );
+        destroyed_value += value_item(
+            prices,
+            extracted.time,
+            item.item_type,
+            item.singleton,
+            item.quantity_destroyed.unwrap_or(0),
+        );
+        total_droppable_value += value;
+    }
     let final_blow = extracted.final_blow.as_ref();
     let awox = final_blow
         .is_some_and(|attacker| same_id(attacker.corporation, extracted.victim.corporation));
@@ -309,11 +359,11 @@ fn make_zkb(dims: &Dims, record: &Record, extracted: &Extracted, space: Space) -
     Zkb {
         location_id: extracted.moon,
         hash: record.hash.to_hex(),
-        fitted_value: 0.01,
-        dropped_value: 0.01,
-        destroyed_value: 0.01,
-        total_value: 0.01,
-        total_droppable_value: 0.01,
+        fitted_value,
+        dropped_value,
+        destroyed_value: ship_value + destroyed_value,
+        total_value: ship_value + dropped_value + destroyed_value,
+        total_droppable_value,
         attacker_count: extracted.attackers_count,
         points: 1,
         npc: extracted.npc_only,
@@ -462,6 +512,42 @@ mod tests {
             .unwrap();
         assert_eq!(esi["killmail_hash"], record.zkb.hash);
         assert_eq!(esi["killmail_time"], "2020-01-02T03:04:05.000Z");
+    }
+
+    #[test]
+    fn historical_prices_value_ship_and_items() {
+        let directory = tempfile::tempdir().unwrap();
+        let history = crate::prices::PriceHistory::new(directory.path());
+        let mut prices = std::collections::BTreeMap::new();
+        prices.insert(587, 100.0);
+        prices.insert(34, 2.5);
+        prices.insert(35, 99.0);
+        history.write_day("2020-01-01", &prices).unwrap();
+        let body = json!({
+            "killmail_id": 43,
+            "killmail_time": "2020-01-02T03:04:05Z",
+            "solar_system_id": 30000142,
+            "victim": {
+                "ship_type_id": 587,
+                "items": [
+                    {"flag": 27, "item_type_id": 34, "quantity_destroyed": 2, "quantity_dropped": 3},
+                    {"flag": 5, "item_type_id": 35, "quantity_dropped": 10, "singleton": 2}
+                ]
+            },
+            "attackers": [{"character_id": 7, "final_blow": true}]
+        });
+        let builder = CompatBuilder::with_prices(Arc::new(dims()), history);
+        let record = builder
+            .build(
+                Record::new(43, Hash20([1; 20]), 1, serde_json::to_vec(&body).unwrap()),
+                FormatInfo::new(1, ESI_KILLMAIL_FAMILY, None, FormatOrigin::Esi),
+            )
+            .unwrap();
+        assert_eq!(record.zkb.fitted_value, 12.5);
+        assert_eq!(record.zkb.dropped_value, 7.6);
+        assert_eq!(record.zkb.destroyed_value, 105.0);
+        assert_eq!(record.zkb.total_value, 112.6);
+        assert_eq!(record.zkb.total_droppable_value, 12.6);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use kb_core::{
     dims::Dims,
     extract::{BAD_VALUE, EXTRACTOR_VERSION, ExtractError, ExtractorRegistry, Quarantine},
+    prices::PriceHistory,
     store::{
         EventKind, FormatInfo, LocalStore, ReaderOpts, Record, RemoteStore, StoreError, StoreView,
     },
@@ -73,6 +74,7 @@ pub struct Etl {
     pub fields: Fields,
     pub index_dir: PathBuf,
     pub day_index: RwLock<DayIndex>,
+    price_history: PriceHistory,
     store: Arc<dyn StoreView>,
     dims: Arc<Dims>,
     registry: ExtractorRegistry,
@@ -85,6 +87,10 @@ pub struct Etl {
 impl Etl {
     pub fn store(&self) -> Arc<dyn StoreView> {
         Arc::clone(&self.store)
+    }
+
+    pub fn price_history(&self) -> PriceHistory {
+        self.price_history.clone()
     }
 
     pub fn dims(&self) -> Arc<Dims> {
@@ -159,6 +165,7 @@ impl Etl {
             fields,
             index_dir,
             day_index: RwLock::new(day_index),
+            price_history: PriceHistory::new(config.data_dir.join("prices")),
             store,
             dims,
             registry: ExtractorRegistry::new(),

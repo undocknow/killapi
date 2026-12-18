@@ -18,9 +18,13 @@ use kb_core::{
         ApiError, CacheControl, metrics_recorder, open_cors, serve_all, serve_metrics,
         shutdown_signal,
     },
+    prices::{PriceHistory, latest_completed_date},
     store::StoreView,
 };
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -67,7 +71,7 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
         .route("/api", options(cors_preflight))
         .route("/api/{*modifiers}", options(cors_preflight));
     let store = etl.store();
-    let compat = CompatBuilder::new(etl.dims());
+    let compat = CompatBuilder::with_prices(etl.dims(), etl.price_history());
     Router::new()
         .merge(public)
         .merge(api_options)
@@ -199,6 +203,37 @@ async fn region(
     run_search(state, query, Some(PathFilter::Region(path_id(&id)?))).await
 }
 
+fn spawn_price_refresh(history: PriceHistory) -> tokio::task::JoinHandle<()> {
+    let base_url =
+        std::env::var("KB_PRICE_SOURCE").unwrap_or_else(|_| "https://zkillboard.com".to_owned());
+    tokio::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .user_agent("killapi/0.0.0")
+            .timeout(Duration::from_secs(60))
+            .build()
+        {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::warn!(%error, "price history client initialization failed");
+                return;
+            }
+        };
+        let mut interval = tokio::time::interval(Duration::from_secs(3_600));
+        loop {
+            interval.tick().await;
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as u32;
+            let date = latest_completed_date(now);
+            match history.download_day(&client, &base_url, &date).await {
+                Ok(count) => tracing::info!(%date, count, "refreshed daily price history"),
+                Err(error) => tracing::warn!(%date, %error, "daily price history refresh failed"),
+            }
+        }
+    })
+}
+
 pub fn load_dims(config: &Config) -> anyhow::Result<Arc<Dims>> {
     let path = config.data_dir.join("sde").join("dims.json");
     match Dims::load(&path) {
@@ -217,6 +252,7 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     let store = open_store(&config)?;
     let dims = load_dims(&config)?;
     let etl = Etl::open(config.clone(), store, dims)?;
+    let price_task = spawn_price_refresh(etl.price_history());
     let metrics = metrics_recorder()?;
     let metrics_task = tokio::spawn(serve_metrics(
         config.metrics_listen,
@@ -226,6 +262,7 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     let etl_task = tokio::spawn(etl.clone().run(shutdown_signal()));
     let app = router(etl, config.max_limit);
     let serving = serve_all(&config.listen, app, shutdown_signal()).await;
+    price_task.abort();
     if serving.is_err() {
         etl_task.abort();
         metrics_task.abort();

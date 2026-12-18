@@ -38,7 +38,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LockPersonality=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
-ReadWritePaths=/var/lib/killapi/index /run/killapi
+ReadWritePaths=/var/lib/killapi/index /var/lib/killapi/prices /run/killapi
 
 [Install]
 WantedBy=multi-user.target

@@ -144,6 +144,14 @@ h3 { letter-spacing: -.035em; }
 .code-heading { display: flex; align-items: center; justify-content: space-between; margin: 1rem 0 .45rem; color: var(--muted); font-family: var(--mono); font-size: .65rem; }
 .code-block { display: block; max-width: 100%; margin: 0; padding: 1rem; overflow: auto; border: 1px solid var(--line); background: var(--surface-soft); color: var(--accent); font-family: var(--mono); font-size: .72rem; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+.graphql-section { padding: 4rem 0 0; }
+.graphql-grid { display: grid; grid-template-columns: minmax(280px, .85fr) minmax(0, 1.15fr); gap: 1.25rem; }
+.graphql-panel { min-width: 0; padding: 1.25rem; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); box-shadow: 0 12px 35px rgba(0, 0, 0, .12); }
+.graphql-editor { min-height: 15rem; }
+.graphql-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .8rem; }
+.graphql-meta { display: flex; justify-content: space-between; gap: .75rem; margin-bottom: .8rem; color: var(--muted); font-family: var(--mono); font-size: .7rem; }
+.graphql-response { min-height: 20rem; max-height: 42rem; overflow: auto; }
+
 .demo-grid { display: grid; grid-template-columns: minmax(280px, .8fr) minmax(0, 1.2fr); gap: 1rem; }
 .request-panel, .response-panel { padding: 1.25rem; border: 1px solid var(--line); background: var(--surface); }
 .method-path { display: grid; grid-template-columns: 100px 1fr; gap: .65rem; }
@@ -344,7 +352,7 @@ body::after {
   .hero { gap: 2rem; }
   .hero-visual { width: min(100%, 320px); }
   .docs-layout { grid-template-columns: minmax(240px, .8fr) minmax(0, 1.2fr); }
-  .demo-grid { grid-template-columns: 1fr; }
+  .demo-grid, .graphql-grid { grid-template-columns: 1fr; }
   .lookup-panel { grid-template-columns: 1fr; }
 }
 @media (max-width: 720px) {

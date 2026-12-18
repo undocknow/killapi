@@ -13,6 +13,7 @@
     history: [],
   };
   const $ = (id) => document.getElementById(id);
+  const defaultGraphqlQuery = $("graphql-query")?.value || "";
   const text = (id, value) => { $(id).textContent = value; };
   const baseUrl = () => $("base-url").value.trim().replace(/\/+$/, "");
   const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
@@ -495,6 +496,57 @@
   $("copy-curl").addEventListener("click", () => copyText($("curl-example").textContent, "curl copied"));
   $("copy-curl-secondary").addEventListener("click", () => copyText($("curl-example").textContent, "curl copied"));
   $("request-form").addEventListener("submit", sendRequest);
+  $("graphql-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const query = $("graphql-query").value.trim();
+    const rawVariables = $("graphql-variables").value.trim();
+    let variables;
+    try { variables = rawVariables ? JSON.parse(rawVariables) : {}; } catch {
+      notify("GraphQL variables must be valid JSON", true);
+      return;
+    }
+    if (!variables || Array.isArray(variables) || typeof variables !== "object") {
+      notify("GraphQL variables must be a JSON object", true);
+      return;
+    }
+    const button = $("graphql-run");
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30_000);
+    const started = performance.now();
+    button.disabled = true;
+    button.textContent = "Running…";
+    text("graphql-status", "Running query…");
+    try {
+      const response = await fetch(`${baseUrl()}/graphql`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query, variables }),
+        signal: controller.signal,
+      });
+      const body = await response.text();
+      text("graphql-time", `${Math.round(performance.now() - started)} ms`);
+      text("graphql-status", `${response.status} ${response.statusText || "Response"}`);
+      $("graphql-response").textContent = formatResponse(body);
+      $("graphql-status").classList.toggle("response-status-error", !response.ok || body.includes('"errors"'));
+    } catch (error) {
+      text("graphql-time", `${Math.round(performance.now() - started)} ms`);
+      text("graphql-status", error.name === "AbortError" ? "Query timed out" : "Request failed");
+      $("graphql-response").textContent = error.message;
+      $("graphql-status").classList.add("response-status-error");
+    } finally {
+      clearTimeout(timeout);
+      button.disabled = false;
+      button.textContent = "Run query";
+    }
+  });
+  $("graphql-reset")?.addEventListener("click", () => {
+    $("graphql-query").value = defaultGraphqlQuery;
+    $("graphql-variables").value = "{\"first\":10}";
+    $("graphql-response").textContent = "Run a query to inspect its data and errors.";
+    text("graphql-status", "No query sent");
+    text("graphql-time", "");
+  });
+  $("graphql-copy")?.addEventListener("click", () => copyText($("graphql-query").value, "Query copied"));
   $("lookup-form").addEventListener("submit", lookupKillmail);
   $("stream-connect").addEventListener("click", connectStream);
   $("stream-disconnect").addEventListener("click", disconnectStream);

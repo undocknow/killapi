@@ -7,7 +7,7 @@ All responses are produced from the local raw store, Tantivy index, event log, a
 ## Shared data behavior
 
 - Raw ESI bodies and 20-byte hashes come from the store.
-- `zkb` metadata is derived locally. Until a price history is imported, values use `0.01`; points use `1`; labels, NPC/solo/awox state, and location are derived from ESI/SDE fields. `locationID` is present when ESI supplies a moon/location ID.
+- `zkb` metadata is derived locally. Values use the daily zKillboard-compatible price history in `data_dir/prices`; killmails use `killmail_time - 3601` as their pricing date. Missing dates/items use `0.01`; points use `1`; labels, NPC/solo/awox state, and location are derived from ESI/SDE fields. `locationID` is present when ESI supplies a moon/location ID.
 - Character, corporation, alliance, and faction names are `null` when not present in the local data. SDE system, region, constellation, type, group, and category names are populated when available in `dims.json`.
 - Auxiliary EVE-KILL entity, battle, war, coalition, fitting-history, and complete SDE endpoints are not implied by the killmail compatibility surface. zKillboard statistics contain locally computed counts and empty aggregates where no corresponding local aggregate exists.
 - Provider-specific validation envelopes are preserved: zKillboard commonly returns HTTP 200 `{"error":"..."}`, EVE-KILL adds `$schema` and `Link: describedBy`, killmail.stream uses `{"code":400,"error":"..."}`, and Socket.IO uses Engine.IO error objects.
@@ -19,7 +19,7 @@ All responses are produced from the local raw store, Tantivy index, event log, a
 - `GET /api/{modifiers}/` — path-modifier killmail search, including `kills`, `losses`, entity IDs and aliases, space, `solo`, `ganked`, `awox`, `npc`, `label`, `iskValue`, `pastSeconds`, `year`/`month`, `page`, `finalblow-only`, and `pretty`.
 - `GET /api/killID/{id}/` — one-element ESI-plus-`zkb` array.
 - `GET /api/stats/{entityType}/{id}/{kills|isk}/` — local entity counts, values, points, and top-value IDs.
-- `GET /api/prices/{typeID}/` and `/api/prices/date/{YYYY-MM-DD}/` — price-compatible `0.01` responses until prices are imported.
+- `GET /api/prices/{typeID}/` and `/api/prices/date/{YYYY-MM-DD}/` — daily price history and `currentPrice`, using `0.01` for missing entries.
 - `GET /api/version/`, `/api/recentactivity/`, `/api/supers/`, `/api/character-title/{uuid}/`.
 - `GET /api/related/{systemID}/{time}/` — related battle report. The report uses one `teamA` for all records and an empty `teamB`; it does not yet perform full battle clustering.
 - `GET /cache/bypass/healthcheck/` — local store health response.

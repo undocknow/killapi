@@ -709,8 +709,16 @@ async fn detail_value(state: &AppState, record: &CompatRecord) -> Result<Value, 
                 "parent_index": parents[index],
                 "is_container": containers[index],
                 "slot": if item.depth > 0 { "container_item" } else { slot_name(item.flag.unwrap_or(0)) },
-                "price": 0.01,
-                "total_value": 0.01 * quantity as f64,
+                "price": if item.singleton == Some(2) {
+                    0.01
+                } else {
+                    state.compat.prices().price_or_default(item.item_type, extracted.time)
+                },
+                "total_value": if item.singleton == Some(2) {
+                    0.01
+                } else {
+                    state.compat.prices().price_or_default(item.item_type, extracted.time)
+                } * quantity as f64,
             })
         })
         .collect::<Vec<_>>();
@@ -744,7 +752,7 @@ async fn detail_value(state: &AppState, record: &CompatRecord) -> Result<Value, 
             "ship_group_name": ship_group.and_then(|id| dims.group(id)).map(|group| group.name),
             "ship_market_path": null,
             "damage_taken": victim.damage_taken.unwrap_or(0),
-            "ship_price": 0.01,
+            "ship_price": state.compat.prices().price_or_default(Some(victim.ship_type), extracted.time),
         },
         "solar_system_id": extracted.system,
         "solar_system_name": system_id.and_then(|id| dims.system(id)).map(|system| system.name),

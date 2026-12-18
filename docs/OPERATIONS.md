@@ -2,6 +2,12 @@
 
 ## Installation and service layout
 
+### Price history
+
+`kb-index` refreshes `https://zkillboard.com/api/prices/date/{YYYY-MM-DD}/` once per hour and writes `data_dir/prices/{YYYY-MM-DD}.json`. Set `KB_PRICE_SOURCE` to use a compatible mirror. The file is shared by the index, ingest, and stream builders. Backfill completed dates with `kb-index prices --from YYYY-MM-DD --to YYYY-MM-DD`; the command writes only completed-date snapshots and does not call ESI. The directory must be writable by the `killapi` user and included in the index service's `ReadWritePaths`.
+
+When anonymous submissions dominate lane 1, `esi.untrusted_share = 0.8` lets them use most of the shared ESI budget while `peer_share = 0.2` remains reserved for authenticated peers. This changes the sub-budget allocation, not the total ESI token limit.
+
 The only public listener is nginx. The application services listen on Unix sockets under `/run/killapi`; their Prometheus listeners are on `127.0.0.1:9101` through `127.0.0.1:9109`. ClickHouse is bound to `127.0.0.1:8123` and `127.0.0.1:9000` by the supplied Compose file. Do not expose the metrics, store, or ClickHouse ports through the public firewall.
 
 Install the release binaries as `/usr/local/bin/kb-*`, copy `config/*.toml` to `/etc/killapi/`, and set every nonblank `user_agent` value to the application name, version, and an operator contact. Copy the deployment files as follows:
