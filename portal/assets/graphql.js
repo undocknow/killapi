@@ -54,6 +54,32 @@
     ? subscriptionFetcher(params)
     : queryFetcher(params);
 
+  const section = document.getElementById("graphql");
+  const fullscreenButton = document.getElementById("graphql-fullscreen");
+  const updateFullscreenButton = () => {
+    const active = document.fullscreenElement === section || section.classList.contains("is-expanded");
+    fullscreenButton.textContent = active ? "Exit full screen" : "Full screen";
+    fullscreenButton.setAttribute("aria-pressed", String(active));
+  };
+  fullscreenButton.addEventListener("click", async () => {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else if (section.classList.contains("is-expanded")) {
+      section.classList.remove("is-expanded");
+    } else if (section.requestFullscreen) {
+      try {
+        await section.requestFullscreen();
+      } catch {
+        section.classList.add("is-expanded");
+      }
+    } else {
+      section.classList.add("is-expanded");
+    }
+    updateFullscreenButton();
+  });
+  document.addEventListener("fullscreenchange", updateFullscreenButton);
+  updateFullscreenButton();
+
   const defaultQuery = `query Killmails {
   killmails(first: 10) {
     items { id hash time }

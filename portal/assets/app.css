@@ -153,6 +153,26 @@ h3 { letter-spacing: -.035em; }
 .graphql-response { min-height: 20rem; max-height: 42rem; overflow: auto; }
 .graphiql-container { height: 680px; min-height: 520px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); }
 .graphiql-container .graphiql { height: 100%; }
+.graphql-heading-actions { display: flex; margin-top: .85rem; }
+.graphql-section:fullscreen,
+.graphql-section.is-expanded {
+  width: 100%;
+  height: 100vh;
+  overflow: auto;
+  padding: 2rem 4vw;
+  background: var(--bg);
+}
+.graphql-section.is-expanded { position: fixed; inset: 0; z-index: 1000; }
+.graphql-section:fullscreen .graphiql-container,
+.graphql-section.is-expanded .graphiql-container {
+  height: calc(100vh - 9rem);
+  min-height: 0;
+}
+@media (max-width: 720px) {
+  .graphql-section:fullscreen .graphiql-container,
+  .graphql-section.is-expanded .graphiql-container { height: calc(100vh - 12rem); }
+}
+
 
 .demo-grid { display: grid; grid-template-columns: minmax(280px, .8fr) minmax(0, 1.2fr); gap: 1rem; }
 .request-panel, .response-panel { padding: 1.25rem; border: 1px solid var(--line); background: var(--surface); }
