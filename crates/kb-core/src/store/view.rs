@@ -9,7 +9,12 @@ use futures_util::StreamExt;
 use http::{Method, StatusCode};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// A bounded, id-ordered portion of a store scan.
 ///
@@ -203,6 +208,7 @@ pub struct RemoteState {
 pub struct RemoteStore {
     client: Client,
     formats: RwLock<Option<FormatRegistry>>,
+    state: tokio::sync::Mutex<Option<(Instant, RemoteState)>>,
 }
 
 impl RemoteStore {
@@ -214,16 +220,31 @@ impl RemoteStore {
         Ok(Self {
             client: Client::with_token(base_url, token).map_err(|e| StoreError::invalid(e.to_string()))?,
             formats: RwLock::new(None),
+            state: tokio::sync::Mutex::new(None),
         })
     }
 
     pub fn from_client(client: Client) -> Self {
-        Self { client, formats: RwLock::new(None) }
+        Self { client, formats: RwLock::new(None), state: tokio::sync::Mutex::new(None) }
+    }
+
+    async fn state_fresh(&self) -> Result<RemoteState, StoreError> {
+        let response = self.client.get("/internal/v1/state").send().await.map_err(remote_error)?;
+        decode_json(response).await
     }
 
     pub async fn state(&self) -> Result<RemoteState, StoreError> {
-        let response = self.client.get("/internal/v1/state").send().await.map_err(remote_error)?;
-        decode_json(response).await
+        // One request in flight refreshes the cache for all callers. This also
+        // matches the public status cache's five-second freshness window.
+        let mut cache = self.state.lock().await;
+        if let Some((at, state)) = cache.as_ref() {
+            if at.elapsed() < Duration::from_secs(5) {
+                return Ok(state.clone());
+            }
+        }
+        let state = self.state_fresh().await?;
+        *cache = Some((Instant::now(), state.clone()));
+        Ok(state)
     }
 
     pub async fn snapshot(&self) -> Result<RemoteState, StoreError> {
@@ -264,7 +285,7 @@ impl RemoteStore {
     }
 
     async fn unsealed_events(&self) -> Result<BTreeMap<u32, Event>, StoreError> {
-        let mut cursor = self.state().await?.sealed_seq;
+        let mut cursor = self.state_fresh().await?.sealed_seq;
         let mut pending = BTreeMap::<u32, Event>::new();
         loop {
             let events = self.events_after(cursor, 5_000).await?;

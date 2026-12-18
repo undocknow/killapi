@@ -167,6 +167,10 @@ async fn remote_store_routes_and_append_validation() {
     assert_eq!(remote.iter_pack(3).await.unwrap().len(), 2);
     assert!(remote.iter_unsealed().await.unwrap().is_empty());
     assert_eq!(remote.high_seq().await.unwrap(), 2);
+    let cached_records = remote.state().await.unwrap().records;
+    let response = append(&client, frame(0x30202, 1, b"cached state")).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(remote.state().await.unwrap().records, cached_records);
 
     writer.shutdown().await.unwrap();
     stop_tx.send(()).unwrap();
