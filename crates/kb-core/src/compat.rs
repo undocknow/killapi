@@ -6,12 +6,16 @@ use crate::{
 };
 use serde::Serialize;
 use serde_json::Value;
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 #[derive(Clone)]
 pub struct CompatBuilder {
     dims: Arc<Dims>,
     extractors: ExtractorRegistry,
+    formats: Arc<Mutex<HashMap<u16, FormatInfo>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +106,7 @@ impl CompatBuilder {
         Self {
             dims,
             extractors: ExtractorRegistry::new(),
+            formats: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -117,9 +122,24 @@ impl CompatBuilder {
         let Some(record) = store.get(id).await? else {
             return Ok(None);
         };
-        let format = store.format(record.fmt).await?.ok_or_else(|| {
-            StoreError::integrity(format!("record format {} is absent", record.fmt))
-        })?;
+        let format = if let Some(format) = self
+            .formats
+            .lock()
+            .expect("format cache lock")
+            .get(&record.fmt)
+            .cloned()
+        {
+            format
+        } else {
+            let format = store.format(record.fmt).await?.ok_or_else(|| {
+                StoreError::integrity(format!("record format {} is absent", record.fmt))
+            })?;
+            self.formats
+                .lock()
+                .expect("format cache lock")
+                .insert(record.fmt, format.clone());
+            format
+        };
         self.build(record, format)
             .map(Some)
             .map_err(|error| StoreError::invalid(format!("extract killmail {id}: {error}")))
