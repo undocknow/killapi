@@ -189,7 +189,8 @@ impl Snapshot {
             let previous_meta = previous.and_then(|previous| previous.manifest.journals.get(index));
             let same_file = previous_meta
                 .is_some_and(|old| old.first_seq == meta.first_seq && old.size == meta.size);
-            let skip_scan = same_file && (meta.closed || previous_meta == Some(meta));
+            let skip_scan = (same_file && (meta.closed || previous_meta == Some(meta)))
+                || (meta.sealed && meta.closed);
             let scan_start = if tail.journal_index == Some(index) {
                 tail.journal_scanned
             } else {
