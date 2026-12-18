@@ -273,7 +273,11 @@ impl Store {
         let mut journal_metas = Vec::new();
         for (index, (first_seq, path)) in journal_files.iter().enumerate() {
             let closed = index + 1 != journal_files.len();
-            let scan = kb_core::store::recover_journal_file(path, closed)
+            let sealed = old_journal_meta
+                .get(first_seq)
+                .filter(|meta| meta.sealed)
+                .map(|meta| (meta.first_seq, meta.size));
+            let scan = kb_core::store::recover_journal_file_with_metadata(path, closed, sealed)
                 .map_err(|error| closed_file_error(path, closed, error))?;
             if scan.first_seq != *first_seq {
                 return Err(StoreError::integrity(
@@ -306,7 +310,14 @@ impl Store {
         // Journal fsync precedes acknowledgement, while event fsync may lag by one second.
         // Re-emit exactly the durable journal suffix missing from the event tail.
         let mut missing = Vec::new();
-        for (_, path) in &journal_files {
+        for (first_seq, path) in &journal_files {
+            if events.next_seq() > manifest.sealed_seq
+                && old_journal_meta
+                    .get(first_seq)
+                    .is_some_and(|meta| meta.sealed)
+            {
+                continue;
+            }
             let scan = scan_journal(path)?;
             for entry in scan.entries {
                 if entry.seq >= events.next_seq() {

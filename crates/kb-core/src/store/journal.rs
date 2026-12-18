@@ -44,7 +44,9 @@ impl JournalEntry {
     pub fn read(&self, file: &File, path: &Path) -> Result<JournalRecord, StoreError> {
         let record = read_record_at(file, path, self.offset)?;
         if record.seq != self.seq || record.record.id != self.id {
-            return Err(StoreError::integrity("journal entry points to a different record"));
+            return Err(StoreError::integrity(
+                "journal entry points to a different record",
+            ));
         }
         Ok(record)
     }
@@ -83,9 +85,13 @@ fn write_header(file: &mut File, first_seq: u64) -> Result<(), StoreError> {
 
 pub(crate) fn read_header(file: &File, path: &Path) -> Result<u64, StoreError> {
     let mut header = [0_u8; FILE_HEADER_BYTES];
-    file.read_exact_at(&mut header, 0).map_err(|e| StoreError::io_at(path, e))?;
+    file.read_exact_at(&mut header, 0)
+        .map_err(|e| StoreError::io_at(path, e))?;
     if &header[..4] != MAGIC || read_u16(&header, 4) != VERSION || read_u16(&header, 6) != 0 {
-        return Err(StoreError::integrity(format!("invalid journal header in {}", path.display())));
+        return Err(StoreError::integrity(format!(
+            "invalid journal header in {}",
+            path.display()
+        )));
     }
     Ok(read_u64(&header, 8))
 }
@@ -118,7 +124,8 @@ pub(crate) fn decode_payload(payload: &[u8]) -> Result<JournalRecord, StoreError
     }
     let mut hash = [0_u8; 20];
     hash.copy_from_slice(&payload[16..36]);
-    let id = KillId::try_from(read_u32(payload, 8)).map_err(|e| StoreError::integrity(e.to_string()))?;
+    let id =
+        KillId::try_from(read_u32(payload, 8)).map_err(|e| StoreError::integrity(e.to_string()))?;
     let fmt = read_u16(payload, 12);
     if fmt == 0 {
         return Err(StoreError::integrity("journal record has format id zero"));
@@ -136,19 +143,29 @@ pub(crate) fn decode_payload(payload: &[u8]) -> Result<JournalRecord, StoreError
     })
 }
 
-pub(crate) fn read_record_at(file: &File, path: &Path, offset: u64) -> Result<JournalRecord, StoreError> {
+pub(crate) fn read_record_at(
+    file: &File,
+    path: &Path,
+    offset: u64,
+) -> Result<JournalRecord, StoreError> {
     let mut prefix = [0_u8; 8];
-    file.read_exact_at(&mut prefix, offset).map_err(|e| StoreError::io_at(path, e))?;
+    file.read_exact_at(&mut prefix, offset)
+        .map_err(|e| StoreError::io_at(path, e))?;
     let payload_len = read_u32(&prefix, 0) as usize;
     if !(JOURNAL_PAYLOAD_HEADER_BYTES..=MAX_JOURNAL_PAYLOAD_BYTES as usize).contains(&payload_len) {
-        return Err(StoreError::integrity(format!("invalid journal payload length {payload_len}")));
+        return Err(StoreError::integrity(format!(
+            "invalid journal payload length {payload_len}"
+        )));
     }
     let mut payload = vec![0_u8; payload_len];
-    file.read_exact_at(&mut payload, offset + 8).map_err(|e| StoreError::io_at(path, e))?;
+    file.read_exact_at(&mut payload, offset + 8)
+        .map_err(|e| StoreError::io_at(path, e))?;
     let expected = read_u32(&prefix, 4);
     let actual = crc32c::crc32c(&payload);
     if expected != actual {
-        return Err(StoreError::integrity(format!("journal CRC mismatch at {offset}")));
+        return Err(StoreError::integrity(format!(
+            "journal CRC mismatch at {offset}"
+        )));
     }
     decode_payload(&payload)
 }
@@ -158,9 +175,16 @@ pub fn scan_journal(path: &Path) -> Result<JournalScan, StoreError> {
     scan_journal_file(&file, path, FILE_HEADER_BYTES as u64)
 }
 
-pub(crate) fn scan_journal_file(file: &File, path: &Path, start: u64) -> Result<JournalScan, StoreError> {
+pub(crate) fn scan_journal_file(
+    file: &File,
+    path: &Path,
+    start: u64,
+) -> Result<JournalScan, StoreError> {
     let first_seq = read_header(file, path)?;
-    let file_len = file.metadata().map_err(|e| StoreError::io_at(path, e))?.len();
+    let file_len = file
+        .metadata()
+        .map_err(|e| StoreError::io_at(path, e))?
+        .len();
     let mut offset = start.max(FILE_HEADER_BYTES as u64);
     let mut entries = Vec::new();
     let mut next_seq = first_seq;
@@ -170,10 +194,15 @@ pub(crate) fn scan_journal_file(file: &File, path: &Path, start: u64) -> Result<
             break;
         }
         let mut prefix = [0_u8; 8];
-        file.read_exact_at(&mut prefix, offset).map_err(|e| StoreError::io_at(path, e))?;
+        file.read_exact_at(&mut prefix, offset)
+            .map_err(|e| StoreError::io_at(path, e))?;
         let payload_len = read_u32(&prefix, 0) as u64;
-        if !(JOURNAL_PAYLOAD_HEADER_BYTES as u64..=MAX_JOURNAL_PAYLOAD_BYTES as u64).contains(&payload_len) {
-            error = Some(StoreError::integrity(format!("invalid journal payload length {payload_len} at {offset}")));
+        if !(JOURNAL_PAYLOAD_HEADER_BYTES as u64..=MAX_JOURNAL_PAYLOAD_BYTES as u64)
+            .contains(&payload_len)
+        {
+            error = Some(StoreError::integrity(format!(
+                "invalid journal payload length {payload_len} at {offset}"
+            )));
             break;
         }
         let total = 8 + payload_len;
@@ -187,28 +216,72 @@ pub(crate) fn scan_journal_file(file: &File, path: &Path, start: u64) -> Result<
                 break;
             }
         };
-        if entries.last().is_some_and(|last: &JournalEntry| record.seq != last.seq + 1)
+        if entries
+            .last()
+            .is_some_and(|last: &JournalEntry| record.seq != last.seq + 1)
             || (entries.is_empty() && offset == FILE_HEADER_BYTES as u64 && record.seq != first_seq)
         {
-            error = Some(StoreError::integrity(format!("journal sequence discontinuity at {offset}")));
+            error = Some(StoreError::integrity(format!(
+                "journal sequence discontinuity at {offset}"
+            )));
             break;
         }
         next_seq = record.seq + 1;
         entries.push(JournalEntry::from_record(offset, &record));
         offset += total;
     }
-    Ok(JournalScan { first_seq, valid_len: offset, entries, next_seq, error })
+    Ok(JournalScan {
+        first_seq,
+        valid_len: offset,
+        entries,
+        next_seq,
+        error,
+    })
 }
 
 pub fn recover_journal_file(path: &Path, closed: bool) -> Result<JournalScan, StoreError> {
-    let file = OpenOptions::new().read(true).write(true).open(path).map_err(|e| StoreError::io_at(path, e))?;
+    recover_journal_file_with_metadata(path, closed, None)
+}
+
+pub fn recover_journal_file_with_metadata(
+    path: &Path,
+    closed: bool,
+    expected: Option<(u64, u64)>,
+) -> Result<JournalScan, StoreError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| StoreError::io_at(path, e))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| StoreError::io_at(path, e))?
+        .len();
+    if closed && let Some((_, expected_size)) = expected {
+        if file_len != expected_size {
+            return Err(StoreError::integrity(format!(
+                "closed journal file size mismatch: {}",
+                path.display()
+            )));
+        }
+        let header = read_header(&file, path)?;
+        return Ok(JournalScan {
+            first_seq: header,
+            valid_len: file_len,
+            entries: Vec::new(),
+            next_seq: header,
+            error: None,
+        });
+    }
     let scan = scan_journal_file(&file, path, FILE_HEADER_BYTES as u64)?;
-    let file_len = file.metadata().map_err(|e| StoreError::io_at(path, e))?.len();
     if closed && (scan.error.is_some() || scan.valid_len != file_len) {
-        return Err(scan.error.unwrap_or_else(|| StoreError::integrity(format!("short closed journal file {}", path.display()))));
+        return Err(scan.error.unwrap_or_else(|| {
+            StoreError::integrity(format!("short closed journal file {}", path.display()))
+        }));
     }
     if !closed {
-        file.set_len(scan.valid_len).map_err(|e| StoreError::io_at(path, e))?;
+        file.set_len(scan.valid_len)
+            .map_err(|e| StoreError::io_at(path, e))?;
         file.sync_data().map_err(|e| StoreError::io_at(path, e))?;
     }
     Ok(scan)
@@ -232,10 +305,19 @@ impl JournalWriter {
         Self::create_with_roll(dir, first_seq, now, Self::DEFAULT_ROLL_BYTES)
     }
 
-    pub fn create_with_roll(dir: &Path, first_seq: u64, now: u32, roll_bytes: u64) -> Result<Self, StoreError> {
+    pub fn create_with_roll(
+        dir: &Path,
+        first_seq: u64,
+        now: u32,
+        roll_bytes: u64,
+    ) -> Result<Self, StoreError> {
         fs::create_dir_all(dir).map_err(|e| StoreError::io_at(dir, e))?;
         let path = dir.join(format!("j-{first_seq:016x}.kjl"));
-        let mut file = OpenOptions::new().create_new(true).read(true).write(true).open(&path)
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
             .map_err(|e| StoreError::io_at(&path, e))?;
         write_header(&mut file, first_seq)?;
         file.sync_data().map_err(|e| StoreError::io_at(&path, e))?;
@@ -253,7 +335,11 @@ impl JournalWriter {
 
     pub fn open(path: &Path, now: u32, roll_bytes: u64) -> Result<Self, StoreError> {
         let scan = recover_journal_file(path, false)?;
-        let file = OpenOptions::new().read(true).append(true).open(path).map_err(|e| StoreError::io_at(path, e))?;
+        let file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| StoreError::io_at(path, e))?;
         Ok(Self {
             dir: path.parent().unwrap_or_else(|| Path::new(".")).into(),
             path: path.into(),
@@ -266,32 +352,58 @@ impl JournalWriter {
         })
     }
 
-    pub fn path(&self) -> &Path { &self.path }
-    pub const fn first_seq(&self) -> u64 { self.first_seq }
-    pub const fn next_seq(&self) -> u64 { self.next_seq }
-    pub const fn len(&self) -> u64 { self.len }
-    pub const fn utc_day(&self) -> u64 { self.utc_day }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub const fn first_seq(&self) -> u64 {
+        self.first_seq
+    }
+    pub const fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+    pub const fn len(&self) -> u64 {
+        self.len
+    }
+    pub const fn utc_day(&self) -> u64 {
+        self.utc_day
+    }
 
     pub fn roll(&mut self, first_seq: u64, now: u32) -> Result<JournalMeta, StoreError> {
-        self.file.sync_data().map_err(|e| StoreError::io_at(&self.path, e))?;
+        self.file
+            .sync_data()
+            .map_err(|e| StoreError::io_at(&self.path, e))?;
         let old = self.meta(true, false)?;
         let new = Self::create_with_roll(&self.dir, first_seq, now, self.roll_bytes)?;
         *self = new;
         Ok(old)
     }
 
-    pub fn append_group(&mut self, records: &[JournalRecord], now: u32, sync: bool) -> Result<Vec<JournalEntry>, StoreError> {
+    pub fn append_group(
+        &mut self,
+        records: &[JournalRecord],
+        now: u32,
+        sync: bool,
+    ) -> Result<Vec<JournalEntry>, StoreError> {
         if records.is_empty() {
-            if sync { self.file.sync_data().map_err(|e| StoreError::io_at(&self.path, e))?; }
+            if sync {
+                self.file
+                    .sync_data()
+                    .map_err(|e| StoreError::io_at(&self.path, e))?;
+            }
             return Ok(Vec::new());
         }
         if records[0].seq != self.next_seq {
-            return Err(StoreError::invalid(format!("expected journal seq {}, got {}", self.next_seq, records[0].seq)));
+            return Err(StoreError::invalid(format!(
+                "expected journal seq {}, got {}",
+                self.next_seq, records[0].seq
+            )));
         }
         let mut bytes = Vec::new();
         for (index, record) in records.iter().enumerate() {
             if record.seq != self.next_seq + index as u64 {
-                return Err(StoreError::invalid("journal group sequences are not contiguous"));
+                return Err(StoreError::invalid(
+                    "journal group sequences are not contiguous",
+                ));
             }
             bytes.extend_from_slice(&encode_record(record)?);
         }
@@ -308,9 +420,17 @@ impl JournalWriter {
             offset += u64::from(entry.len);
             entries.push(entry);
         }
-        self.file.write_all(&bytes).map_err(|e| StoreError::io_at(&self.path, e))?;
-        self.file.flush().map_err(|e| StoreError::io_at(&self.path, e))?;
-        if sync { self.file.sync_data().map_err(|e| StoreError::io_at(&self.path, e))?; }
+        self.file
+            .write_all(&bytes)
+            .map_err(|e| StoreError::io_at(&self.path, e))?;
+        self.file
+            .flush()
+            .map_err(|e| StoreError::io_at(&self.path, e))?;
+        if sync {
+            self.file
+                .sync_data()
+                .map_err(|e| StoreError::io_at(&self.path, e))?;
+        }
         self.len += bytes.len() as u64;
         self.next_seq += records.len() as u64;
         self.utc_day = day;
@@ -323,7 +443,11 @@ impl JournalWriter {
             size: self.len,
             closed,
             sealed,
-            sha256: if closed { Some(file_sha256(&self.path)?) } else { None },
+            sha256: if closed {
+                Some(file_sha256(&self.path)?)
+            } else {
+                None
+            },
         })
     }
 }

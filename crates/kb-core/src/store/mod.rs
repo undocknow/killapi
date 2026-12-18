@@ -9,12 +9,13 @@ mod view;
 
 pub use event::{Event, EventKind, EventScan, EventWriter, recover_event_file, scan_events};
 pub use format::{
-    FormatInfo, FormatOrigin, FormatRegistry, decode_append_frame, encode_append_frame, parse_fmt_key,
+    FormatInfo, FormatOrigin, FormatRegistry, decode_append_frame, encode_append_frame,
+    parse_fmt_key,
 };
 pub use io_pool::IoPool;
 pub use journal::{
     JournalEntry, JournalRecord, JournalScan, JournalWriter, MAX_BODY_BYTES, recover_journal_file,
-    scan_journal,
+    recover_journal_file_with_metadata, scan_journal,
 };
 pub use manifest::{EventMeta, JournalMeta, Manifest, PackMeta, StorePaths, now};
 pub use pack::{
@@ -80,7 +81,10 @@ pub enum StoreError {
 
 impl StoreError {
     pub fn io(error: io::Error) -> Self {
-        Self::Io { path: None, source: Arc::new(error) }
+        Self::Io {
+            path: None,
+            source: Arc::new(error),
+        }
     }
 
     pub fn io_at(path: impl Into<PathBuf>, error: io::Error) -> Self {
@@ -143,7 +147,9 @@ pub fn file_sha256(path: &std::path::Path) -> Result<String, StoreError> {
     let mut hash = Sha256::new();
     let mut buffer = [0_u8; 128 * 1024];
     loop {
-        let read = file.read(&mut buffer).map_err(|e| StoreError::io_at(path, e))?;
+        let read = file
+            .read(&mut buffer)
+            .map_err(|e| StoreError::io_at(path, e))?;
         if read == 0 {
             break;
         }
