@@ -233,6 +233,11 @@ impl Store {
         registry.commit(&paths.formats())?;
         manifest.formats = registry.formats().to_vec();
 
+        let old_event_meta: HashMap<u64, EventMeta> = manifest
+            .events
+            .iter()
+            .map(|meta| (meta.first_seq, meta.clone()))
+            .collect();
         let mut event_metas = Vec::new();
         let event_files = numbered_files(&paths.events, "e-", ".kev")?;
         let mut expected_event_seq = None;
@@ -253,9 +258,18 @@ impl Store {
                 first_seq: scan.first_seq,
                 size: scan.valid_len,
                 closed,
-                sha256: closed
-                    .then(|| kb_core::store::file_sha256(path))
-                    .transpose()?,
+                sha256: if closed {
+                    old_event_meta
+                        .get(first_seq)
+                        .filter(|meta| meta.closed && meta.size == scan.valid_len)
+                        .and_then(|meta| meta.sha256.clone())
+                        .map_or_else(
+                            || kb_core::store::file_sha256(path).map(Some),
+                            |hash| Ok(Some(hash)),
+                        )?
+                } else {
+                    None
+                },
             });
         }
         let mut events = if let Some((_, path)) = event_files.last() {
@@ -291,9 +305,18 @@ impl Store {
                 sealed: old_journal_meta
                     .get(first_seq)
                     .is_some_and(|meta| meta.sealed),
-                sha256: closed
-                    .then(|| kb_core::store::file_sha256(path))
-                    .transpose()?,
+                sha256: if closed {
+                    old_journal_meta
+                        .get(first_seq)
+                        .filter(|meta| meta.sealed && meta.size == scan.valid_len)
+                        .and_then(|meta| meta.sha256.clone())
+                        .map_or_else(
+                            || kb_core::store::file_sha256(path).map(Some),
+                            |hash| Ok(Some(hash)),
+                        )?
+                } else {
+                    None
+                },
             });
         }
         let journal = if let Some((_, path)) = journal_files.last() {
