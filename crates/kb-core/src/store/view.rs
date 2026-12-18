@@ -104,6 +104,23 @@ impl LocalStore {
         Self { reader, io }
     }
 
+    async fn read_many_current(
+        &self,
+        snapshot: Arc<Snapshot>,
+        ids: &[u32],
+    ) -> Result<Vec<Option<Record>>, StoreError> {
+        let mut output = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(16) {
+            let jobs = chunk.iter().map(|&id| {
+                let snapshot = Arc::clone(&snapshot);
+                async move { self.io.run(move || snapshot.get_current(id)).await }
+            });
+            let records = futures_util::future::try_join_all(jobs).await?;
+            output.extend(records);
+        }
+        Ok(output)
+    }
+
     pub fn open(
         dir: &Path,
         opts: ReaderOpts,
@@ -151,30 +168,15 @@ impl StoreView for LocalStore {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let snapshot = self.reader.try_snapshot()?;
         let ids = ids.to_vec();
-        let retry_ids = ids.clone();
-        let records = self
-            .io
-            .run(move || {
-                ids.iter()
-                    .map(|id| snapshot.get_current(*id))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .await?;
+        let snapshot = self.reader.try_snapshot()?;
+        let records = self.read_many_current(snapshot, &ids).await?;
         if records.iter().all(Option::is_some) {
             return Ok(records);
         }
         self.reader.refresh_now()?;
         let snapshot = self.reader.try_snapshot()?;
-        self.io
-            .run(move || {
-                retry_ids
-                    .iter()
-                    .map(|id| snapshot.get_current(*id))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .await
+        self.read_many_current(snapshot, &ids).await
     }
 
     async fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>, StoreError> {

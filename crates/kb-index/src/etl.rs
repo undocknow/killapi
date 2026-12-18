@@ -144,6 +144,10 @@ impl Etl {
             .reader_builder()
             .reload_policy(ReloadPolicy::OnCommitWithDelay)
             .try_into()?;
+        let mut day_index = day_index;
+        if !day_index.hours_ready() {
+            day_index.rebuild_hours(&reader.searcher())?;
+        }
         let quarantine = Quarantine::for_tier(&config.data_dir, "index")?;
         let rebuild_pool = rayon::ThreadPoolBuilder::new()
             .num_threads(config.rebuild_threads)

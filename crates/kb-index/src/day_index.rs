@@ -1,9 +1,11 @@
 use anyhow::{Context, Result};
 use std::{
+    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
 };
+use tantivy::Searcher;
 
 /// UTC midnight at the first day represented by the killboard corpus.
 pub const DAY_EPOCH: u32 = 1_196_812_800; // 2007-12-05T00:00:00Z
@@ -29,6 +31,8 @@ pub struct IdWindow {
 #[derive(Clone, Debug, Default)]
 pub struct DayIndex {
     days: Vec<DayRange>,
+    hours: BTreeMap<u32, DayRange>,
+    hours_ready: bool,
 }
 
 impl DayIndex {
@@ -48,7 +52,29 @@ impl DayIndex {
                 max_id: u32::from_le_bytes(entry[4..8].try_into().expect("four bytes")),
             })
             .collect();
-        Ok(Self { days })
+        let hours = match fs::read(Self::hours_path(path)) {
+            Ok(bytes) => {
+                anyhow::ensure!(bytes.len() % 12 == 0, "hour index has a partial entry");
+                let mut hours = BTreeMap::new();
+                for entry in bytes.chunks_exact(12) {
+                    let hour = u32::from_le_bytes(entry[0..4].try_into().expect("four bytes"));
+                    let range = DayRange {
+                        min_id: u32::from_le_bytes(entry[4..8].try_into().expect("four bytes")),
+                        max_id: u32::from_le_bytes(entry[8..12].try_into().expect("four bytes")),
+                    };
+                    hours.insert(hour, range);
+                }
+                Some(hours)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error).with_context(|| format!("read hour index")),
+        };
+        let hours_ready = hours.is_some();
+        Ok(Self {
+            days,
+            hours: hours.unwrap_or_default(),
+            hours_ready,
+        })
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -66,6 +92,22 @@ impl DayIndex {
             file.sync_all()?;
         }
         fs::rename(&temporary, path)?;
+        if self.hours_ready {
+            let mut bytes = Vec::with_capacity(self.hours.len() * 12);
+            for (hour, range) in &self.hours {
+                bytes.extend_from_slice(&hour.to_le_bytes());
+                bytes.extend_from_slice(&range.min_id.to_le_bytes());
+                bytes.extend_from_slice(&range.max_id.to_le_bytes());
+            }
+            let hours_path = Self::hours_path(path);
+            let temporary = hours_path.with_extension(format!("hours.bin.{}.tmp", std::process::id()));
+            {
+                let mut file = fs::File::create(&temporary)?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+            }
+            fs::rename(&temporary, hours_path)?;
+        }
         let directory = fs::File::open(parent)?;
         directory.sync_all()?;
         Ok(())
@@ -86,10 +128,48 @@ impl DayIndex {
         if id > entry.max_id {
             entry.max_id = id;
         }
+        let hour = time / 3_600;
+        let hour_entry = self.hours.entry(hour).or_insert(EMPTY);
+        if hour_entry.min_id == 0 || id < hour_entry.min_id {
+            hour_entry.min_id = id;
+        }
+        if id > hour_entry.max_id {
+            hour_entry.max_id = id;
+        }
+    }
+
+    pub fn hours_ready(&self) -> bool {
+        self.hours_ready
+    }
+
+    pub fn rebuild_hours(&mut self, searcher: &Searcher) -> Result<()> {
+        self.hours.clear();
+        self.hours_ready = false;
+        for segment in searcher.segment_readers() {
+            let ids = segment.fast_fields().u64("kid")?;
+            let times = segment.fast_fields().u64("time")?;
+            for doc in 0..segment.max_doc() {
+                if segment
+                    .alive_bitset()
+                    .is_some_and(|alive| !alive.is_alive(doc))
+                {
+                    continue;
+                }
+                let id = u32::try_from(ids.first(doc).unwrap_or(0)).unwrap_or(0);
+                let time = times.first(doc).unwrap_or(0) as u32;
+                self.widen(id, time);
+            }
+        }
+        self.hours_ready = true;
+        Ok(())
     }
 
     pub fn path(index_dir: &Path) -> PathBuf {
         index_dir.join("day_index.bin")
+    }
+
+    fn hours_path(path: &Path) -> PathBuf {
+        path.with_extension("hours.bin")
     }
 
     /// Return conservative id bounds for the exact time window. A day with no
@@ -111,6 +191,28 @@ impl DayIndex {
                 day
             }
         });
+        if self.hours_ready {
+            let mut lo = u32::MAX;
+            let mut hi = 0_u32;
+            let mut found = false;
+            for (hour, entry) in &self.hours {
+                let hour_start = u64::from(*hour) * 3_600;
+                let hour_end = hour_start + 3_599;
+                if from.is_some_and(|from| hour_end < u64::from(from))
+                    || to.is_some_and(|to| hour_start >= u64::from(to))
+                {
+                    continue;
+                }
+                found = true;
+                lo = lo.min(entry.min_id);
+                hi = hi.max(entry.max_id);
+            }
+            return IdWindow {
+                lo: u64::from(lo),
+                hi: u64::from(hi),
+                empty: !found,
+            };
+        }
         let mut lo = u32::MAX;
         let mut hi = 0_u32;
         let mut found = false;
@@ -155,5 +257,18 @@ mod tests {
         assert_eq!((window.lo, window.hi, window.empty), (100, 100, false));
         let window = index.id_window(Some(day), Some(day + 172_800));
         assert_eq!((window.lo, window.hi, window.empty), (20, 100, false));
+    }
+
+    #[test]
+    fn hours_narrow_recent_windows() {
+        let mut index = DayIndex::default();
+        index.widen(100, DAY_EPOCH + 3_600);
+        index.widen(200, DAY_EPOCH + 7_200);
+        index.widen(300, DAY_EPOCH + 10_800);
+        index.hours_ready = true;
+        let window = index.id_window(Some(DAY_EPOCH + 3_601), Some(DAY_EPOCH + 10_800));
+        assert_eq!((window.lo, window.hi, window.empty), (100, 200, false));
+        let window = index.id_window(Some(DAY_EPOCH + 14_400), None);
+        assert!(window.empty);
     }
 }

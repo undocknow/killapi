@@ -8,6 +8,7 @@ use kb_core::{
     store::{StoreError, StoreView},
     summary::KillmailSummary,
 };
+use futures_util::{StreamExt, TryStreamExt};
 use std::sync::Arc;
 
 async fn load_records(
@@ -27,17 +28,23 @@ async fn load_records(
             formats.insert(record.fmt, format);
         }
     }
-    let mut output = Vec::with_capacity(records.len());
-    for record in records {
-        if let Some(record) = record {
+    let output = futures_util::stream::iter(records.into_iter().filter_map(|record| {
+        record.map(|record| {
             let format = formats.get(&record.fmt).cloned().flatten();
-            output.push(
-                builder
-                    .build_with_format_cache(record, format)
-                    .map_err(store_error)?,
-            );
-        }
-    }
+            let builder = builder.clone();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    builder.build_with_format_cache(record, format)
+                })
+                .await
+                .map_err(|error| ApiError::internal(error.to_string()))?
+                .map_err(store_error)
+            }
+        })
+    }))
+    .buffered(16)
+    .try_collect::<Vec<_>>()
+    .await?;
     Ok(output)
 }
 
