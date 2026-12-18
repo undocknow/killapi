@@ -54,12 +54,13 @@ fn append_batch(start: u32, count: usize, body_size: usize) -> Bytes {
 }
 
 async fn append(client: &Client, values: Bytes) -> reqwest::Response {
-    client
+    let response = client
         .post("/internal/v1/append")
         .body(values)
         .send()
         .await
-        .unwrap()
+        .unwrap();
+    response
 }
 
 async fn wait_ready(client: &Client) {

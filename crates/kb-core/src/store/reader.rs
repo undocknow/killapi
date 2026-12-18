@@ -1,6 +1,6 @@
 use super::{
-    EVENT_RECORD_BYTES, Event, EventMeta, FILE_HEADER_BYTES, FormatInfo, JournalEntry,
-    JournalMeta, Manifest, PackHandle, Record, RecordChunk, StoreError, StorePaths,
+    EVENT_RECORD_BYTES, Event, EventMeta, FILE_HEADER_BYTES, FormatInfo, JournalEntry, JournalMeta,
+    Manifest, PackHandle, Record, RecordChunk, StoreError, StorePaths,
     journal::{read_record_at, scan_journal_file},
 };
 use arc_swap::ArcSwap;
@@ -11,7 +11,10 @@ use std::{
     fs::{self, File, Metadata},
     os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::{AtomicU32, AtomicU64, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -149,7 +152,10 @@ impl Snapshot {
                 || handle.min_id() != meta.min_id
                 || handle.max_id() != meta.max_id
             {
-                return Err(StoreError::integrity(format!("pack {} generation {} does not match manifest", meta.n, meta.generation)));
+                return Err(StoreError::integrity(format!(
+                    "pack {} generation {} does not match manifest",
+                    meta.n, meta.generation
+                )));
             }
             packs.insert(meta.n, handle);
         }
@@ -180,8 +186,6 @@ impl Snapshot {
         };
         for (index, meta) in manifest.journals.iter().enumerate() {
             let path = paths.journal.join(format!("j-{:016x}.kjl", meta.first_seq));
-            let file = File::open(&path).map_err(|e| StoreError::io_at(&path, e))?;
-            let file_len = file.metadata().map_err(|e| StoreError::io_at(&path, e))?.len();
             let previous_meta = previous.and_then(|previous| previous.manifest.journals.get(index));
             let same_file = previous_meta
                 .is_some_and(|old| old.first_seq == meta.first_seq && old.size == meta.size);
@@ -191,17 +195,35 @@ impl Snapshot {
             } else {
                 FILE_HEADER_BYTES as u64
             };
-            let scan = if skip_scan {
+            // Closed journals are immutable. Avoid opening and stating every
+            // unchanged file on every manifest refresh.
+            let file = if skip_scan {
                 None
             } else {
-                Some(scan_journal_file(&file, &path, scan_start)?)
+                Some(File::open(&path).map_err(|e| StoreError::io_at(&path, e))?)
+            };
+            let file_len = file
+                .as_ref()
+                .map(|file| file.metadata().map_err(|e| StoreError::io_at(&path, e)))
+                .transpose()?
+                .map_or(meta.size, |metadata| metadata.len());
+            let scan = if let Some(file) = file.as_ref() {
+                Some(scan_journal_file(file, &path, scan_start)?)
+            } else {
+                None
             };
             if let Some(scan) = &scan {
                 if scan.first_seq != meta.first_seq {
-                    return Err(StoreError::integrity("journal header first_seq differs from manifest"));
+                    return Err(StoreError::integrity(
+                        "journal header first_seq differs from manifest",
+                    ));
                 }
-                if meta.closed && (scan.error.is_some() || scan.valid_len != file_len || file_len != meta.size) {
-                    return Err(scan.error.clone().unwrap_or_else(|| StoreError::integrity("closed journal has a short tail")));
+                if meta.closed
+                    && (scan.error.is_some() || scan.valid_len != file_len || file_len != meta.size)
+                {
+                    return Err(scan.error.clone().unwrap_or_else(|| {
+                        StoreError::integrity("closed journal has a short tail")
+                    }));
                 }
                 for entry in &scan.entries {
                     high_seq = high_seq.max(entry.seq);
@@ -211,7 +233,9 @@ impl Snapshot {
                 }
             }
             if !meta.closed && index + 1 != manifest.journals.len() {
-                return Err(StoreError::integrity("only the highest journal may be active"));
+                return Err(StoreError::integrity(
+                    "only the highest journal may be active",
+                ));
             }
             if !meta.closed {
                 tail.journal_index = Some(index);
@@ -235,37 +259,82 @@ impl Snapshot {
         let mut expected_event_seq = None;
         for (index, meta) in manifest.events.iter().enumerate() {
             if expected_event_seq.is_some_and(|expected| expected != meta.first_seq) {
-                return Err(StoreError::integrity("manifest event files have a sequence gap"));
+                return Err(StoreError::integrity(
+                    "manifest event files have a sequence gap",
+                ));
             }
             let path = paths.events.join(format!("e-{:016x}.kev", meta.first_seq));
-            let file_len = fs::metadata(&path).map_err(|e| StoreError::io_at(&path, e))?.len();
-            let scan = if meta.closed {
-                let file = File::open(&path).map_err(|e| StoreError::io_at(&path, e))?;
-                let first_seq = super::event::read_header(&file, &path)?;
-                if file_len < FILE_HEADER_BYTES as u64
-                    || (file_len - FILE_HEADER_BYTES as u64) % EVENT_RECORD_BYTES as u64 != 0
+            let same_file = previous
+                .and_then(|previous| previous.events.get(index))
+                .is_some_and(|old| {
+                    old.meta.first_seq == meta.first_seq && old.meta.size == meta.size
+                });
+            let file_len = if same_file && meta.closed {
+                meta.size
+            } else {
+                fs::metadata(&path)
+                    .map_err(|e| StoreError::io_at(&path, e))?
+                    .len()
+            };
+            let scan = if same_file && meta.closed {
+                if meta.size < FILE_HEADER_BYTES as u64
+                    || (meta.size - FILE_HEADER_BYTES as u64) % EVENT_RECORD_BYTES as u64 != 0
                 {
-                    return Err(StoreError::integrity("closed event file has a partial record"));
+                    return Err(StoreError::integrity(
+                        "closed event file has a partial record",
+                    ));
                 }
-                let records = (file_len - FILE_HEADER_BYTES as u64) / EVENT_RECORD_BYTES as u64;
+                let records = (meta.size - FILE_HEADER_BYTES as u64) / EVENT_RECORD_BYTES as u64;
                 super::EventScan {
-                    first_seq,
-                    valid_len: file_len,
+                    first_seq: meta.first_seq,
+                    valid_len: meta.size,
                     records,
-                    next_seq: first_seq + records,
+                    next_seq: meta.first_seq + records,
                     error: None,
                 }
             } else {
-                super::scan_events(&path)?
+                let file = File::open(&path).map_err(|e| StoreError::io_at(&path, e))?;
+                let file_len = file
+                    .metadata()
+                    .map_err(|e| StoreError::io_at(&path, e))?
+                    .len();
+                if meta.closed {
+                    let first_seq = super::event::read_header(&file, &path)?;
+                    if file_len < FILE_HEADER_BYTES as u64
+                        || (file_len - FILE_HEADER_BYTES as u64) % EVENT_RECORD_BYTES as u64 != 0
+                    {
+                        return Err(StoreError::integrity(
+                            "closed event file has a partial record",
+                        ));
+                    }
+                    let records = (file_len - FILE_HEADER_BYTES as u64) / EVENT_RECORD_BYTES as u64;
+                    super::EventScan {
+                        first_seq,
+                        valid_len: file_len,
+                        records,
+                        next_seq: first_seq + records,
+                        error: None,
+                    }
+                } else {
+                    super::scan_events(&path)?
+                }
             };
             if scan.first_seq != meta.first_seq {
-                return Err(StoreError::integrity("event header first_seq differs from manifest"));
+                return Err(StoreError::integrity(
+                    "event header first_seq differs from manifest",
+                ));
             }
-            if meta.closed && (scan.error.is_some() || scan.valid_len != file_len || file_len != meta.size) {
-                return Err(scan.error.unwrap_or_else(|| StoreError::integrity("closed event file has a short tail")));
+            if meta.closed
+                && (scan.error.is_some() || scan.valid_len != file_len || file_len != meta.size)
+            {
+                return Err(scan.error.unwrap_or_else(|| {
+                    StoreError::integrity("closed event file has a short tail")
+                }));
             }
             if !meta.closed && index + 1 != manifest.events.len() {
-                return Err(StoreError::integrity("only the highest event file may be active"));
+                return Err(StoreError::integrity(
+                    "only the highest event file may be active",
+                ));
             }
             if scan.records != 0 {
                 high_seq = high_seq.max(scan.next_seq - 1);
@@ -275,7 +344,10 @@ impl Snapshot {
                 tail.event_scanned = scan.valid_len;
                 tail.event_next_seq = scan.next_seq;
             }
-            events.push(Arc::new(EventFile { meta: meta.clone(), path }));
+            events.push(Arc::new(EventFile {
+                meta: meta.clone(),
+                path,
+            }));
             expected_event_seq = Some(scan.next_seq);
         }
 
@@ -334,10 +406,25 @@ impl Snapshot {
         // Reader::try_snapshot applies the normal polling refresh; the writer refreshes after each append group.
         let (records, max_id, unsealed_records) = {
             let head = self.head.read();
-            let sealed_records = self.manifest.packs.iter().map(|pack| u64::from(pack.records)).sum::<u64>();
-            let max_sealed = self.manifest.packs.iter().map(|pack| pack.max_id).max().unwrap_or(0);
+            let sealed_records = self
+                .manifest
+                .packs
+                .iter()
+                .map(|pack| u64::from(pack.records))
+                .sum::<u64>();
+            let max_sealed = self
+                .manifest
+                .packs
+                .iter()
+                .map(|pack| pack.max_id)
+                .max()
+                .unwrap_or(0);
             let max_unsealed = self.max_unsealed_id.load(Ordering::Acquire);
-            (sealed_records + head.len() as u64, max_sealed.max(max_unsealed), head.len() as u64)
+            (
+                sealed_records + head.len() as u64,
+                max_sealed.max(max_unsealed),
+                head.len() as u64,
+            )
         };
         let newest_ingested_at = self.newest_ingested_at.load(Ordering::Acquire);
         Ok(super::RemoteState {
@@ -360,7 +447,11 @@ impl Snapshot {
         while upper != 0 {
             let first = upper.saturating_sub(255).max(1);
             let events = self.events_after(first - 1, (upper - first + 1) as usize)?;
-            if let Some(event) = events.iter().rev().find(|event| event.kind == super::EventKind::Record) {
+            if let Some(event) = events
+                .iter()
+                .rev()
+                .find(|event| event.kind == super::EventKind::Record)
+            {
                 return Ok(event.ingested_at);
             }
             upper = first - 1;
@@ -373,21 +464,34 @@ impl Snapshot {
         if !pack.has(id) {
             return None;
         }
-        let key = BlockKey { pack: pack.pack_no(), generation: pack.generation(), slot: ((id >> 8) & 0xff) as u8 };
+        let key = BlockKey {
+            pack: pack.pack_no(),
+            generation: pack.generation(),
+            slot: ((id >> 8) & 0xff) as u8,
+        };
         self.block_cache.get(&key).and_then(|block| block.get(id))
     }
 
     pub fn get_current(&self, id: u32) -> Result<Option<Record>, StoreError> {
         if let Some(pack) = self.packs.get(&(id >> 16)).filter(|pack| pack.has(id)) {
             let slot = ((id >> 8) & 0xff) as usize;
-            let key = BlockKey { pack: pack.pack_no(), generation: pack.generation(), slot: slot as u8 };
-            let block = self.block_cache.try_get_with(key, || {
-                self.block_cache_misses.fetch_add(1, Ordering::Relaxed);
-                metrics::counter!("kb_store_block_cache_misses_total").increment(1);
-                pack.load_block(slot)
-            })
+            let key = BlockKey {
+                pack: pack.pack_no(),
+                generation: pack.generation(),
+                slot: slot as u8,
+            };
+            let block = self
+                .block_cache
+                .try_get_with(key, || {
+                    self.block_cache_misses.fetch_add(1, Ordering::Relaxed);
+                    metrics::counter!("kb_store_block_cache_misses_total").increment(1);
+                    pack.load_block(slot)
+                })
                 .map_err(|error: Arc<StoreError>| (*error).clone())?;
-            return block.get(id).map(Some).ok_or_else(|| StoreError::integrity("pack bitmap set but block lacks id"));
+            return block
+                .get(id)
+                .map(Some)
+                .ok_or_else(|| StoreError::integrity("pack bitmap set but block lacks id"));
         }
         if let Some(location) = self.head.read().get(&id).copied() {
             return self.read_head(id, location).map(Some);
@@ -405,14 +509,19 @@ impl Snapshot {
     }
 
     fn read_head(&self, id: u32, location: HeadLocation) -> Result<Record, StoreError> {
-        let journal = self.journals.get(location.file as usize)
+        let journal = self
+            .journals
+            .get(location.file as usize)
             .ok_or_else(|| StoreError::integrity("head index journal is absent"))?;
         let file = File::open(&journal.path).map_err(|e| StoreError::io_at(&journal.path, e))?;
         let value = read_record_at(&file, &journal.path, location.offset)?;
         if value.seq != location.seq || value.record.id.0 != id {
-            return Err(StoreError::integrity("head index points to a different journal record"));
+            return Err(StoreError::integrity(
+                "head index points to a different journal record",
+            ));
         }
-        let expected_len = 8 + super::JOURNAL_PAYLOAD_HEADER_BYTES as u32 + value.record.body.len() as u32;
+        let expected_len =
+            8 + super::JOURNAL_PAYLOAD_HEADER_BYTES as u32 + value.record.body.len() as u32;
         if expected_len != location.len {
             return Err(StoreError::integrity("head index journal length mismatch"));
         }
@@ -420,12 +529,15 @@ impl Snapshot {
     }
 
     pub fn iter_pack(self: &Arc<Self>, pack_no: u32) -> Result<super::PackRecordIter, StoreError> {
-        self.packs.get(&pack_no).map(|pack| pack.iter())
+        self.packs
+            .get(&pack_no)
+            .map(|pack| pack.iter())
             .ok_or_else(|| StoreError::invalid(format!("pack {pack_no} is not present")))
     }
 
     pub fn pack_and_unsealed(self: &Arc<Self>, pack_no: u32) -> Result<Vec<Record>, StoreError> {
-        self.pack_chunk(pack_no, None, usize::MAX).map(|chunk| chunk.records)
+        self.pack_chunk(pack_no, None, usize::MAX)
+            .map(|chunk| chunk.records)
     }
 
     pub fn pack_chunk(
@@ -434,13 +546,22 @@ impl Snapshot {
         after_id: Option<u32>,
         max_bytes: usize,
     ) -> Result<RecordChunk, StoreError> {
-        let mut locations: Vec<_> = self.head.read().values()
-            .filter(|location| location.id >> 16 == pack_no && after_id.is_none_or(|after| location.id > after))
-            .copied().collect();
+        let mut locations: Vec<_> = self
+            .head
+            .read()
+            .values()
+            .filter(|location| {
+                location.id >> 16 == pack_no && after_id.is_none_or(|after| location.id > after)
+            })
+            .copied()
+            .collect();
         locations.sort_by_key(|location| location.id);
         let mut locations = locations.into_iter().peekable();
         let mut pack_iter = self.packs.get(&pack_no).map(|pack| pack.iter());
-        let mut pack_record = pack_iter.as_mut().and_then(|iter| iter.next()).transpose()?;
+        let mut pack_record = pack_iter
+            .as_mut()
+            .and_then(|iter| iter.next())
+            .transpose()?;
         let mut records = Vec::new();
         let mut bytes = 0_usize;
         let mut stopped = false;
@@ -456,7 +577,10 @@ impl Snapshot {
                 if head_id == Some(record.id.0) {
                     locations.next();
                 }
-                pack_record = pack_iter.as_mut().and_then(|iter| iter.next()).transpose()?;
+                pack_record = pack_iter
+                    .as_mut()
+                    .and_then(|iter| iter.next())
+                    .transpose()?;
                 record
             } else if let Some(location) = locations.next() {
                 self.read_head(location.id, location)?
@@ -474,7 +598,9 @@ impl Snapshot {
             }
         }
         let next_id = if stopped {
-            records.last().and_then(|record| (record.id.0 != u32::MAX).then_some(record.id.0))
+            records
+                .last()
+                .and_then(|record| (record.id.0 != u32::MAX).then_some(record.id.0))
         } else {
             None
         };
@@ -486,9 +612,13 @@ impl Snapshot {
         after_id: Option<u32>,
         max_bytes: usize,
     ) -> Result<RecordChunk, StoreError> {
-        let mut locations: Vec<_> = self.head.read().values()
+        let mut locations: Vec<_> = self
+            .head
+            .read()
+            .values()
             .filter(|location| after_id.is_none_or(|after| location.id > after))
-            .copied().collect();
+            .copied()
+            .collect();
         locations.sort_by_key(|location| location.id);
         let mut records = Vec::new();
         let mut bytes = 0_usize;
@@ -510,7 +640,10 @@ impl Snapshot {
     pub fn iter_unsealed(self: &Arc<Self>) -> UnsealedIter {
         let mut locations: Vec<_> = self.head.read().values().copied().collect();
         locations.sort_by_key(|location| location.seq);
-        UnsealedIter { snapshot: self.clone(), locations: locations.into_iter() }
+        UnsealedIter {
+            snapshot: self.clone(),
+            locations: locations.into_iter(),
+        }
     }
 
     pub fn events_after(&self, after_seq: u64, limit: usize) -> Result<Vec<Event>, StoreError> {
@@ -518,7 +651,10 @@ impl Snapshot {
             return Ok(Vec::new());
         }
         let wanted = after_seq + 1;
-        let start = match self.events.partition_point(|file| file.meta.first_seq <= wanted) {
+        let start = match self
+            .events
+            .partition_point(|file| file.meta.first_seq <= wanted)
+        {
             0 => 0,
             index => index - 1,
         };
@@ -535,15 +671,20 @@ impl Snapshot {
             let start_seq = wanted.max(first_seq);
             let index = start_seq - first_seq;
             let offset = FILE_HEADER_BYTES as u64 + index * EVENT_RECORD_BYTES as u64;
-            let file = File::open(&event_file.path).map_err(|e| StoreError::io_at(&event_file.path, e))?;
-            let file_len = file.metadata().map_err(|e| StoreError::io_at(&event_file.path, e))?.len();
+            let file =
+                File::open(&event_file.path).map_err(|e| StoreError::io_at(&event_file.path, e))?;
+            let file_len = file
+                .metadata()
+                .map_err(|e| StoreError::io_at(&event_file.path, e))?
+                .len();
             if offset >= file_len {
                 continue;
             }
             let available = ((file_len - offset) / EVENT_RECORD_BYTES as u64) as usize;
             let count = available.min(limit - output.len());
             let mut bytes = vec![0_u8; count * EVENT_RECORD_BYTES];
-            file.read_exact_at(&mut bytes, offset).map_err(|e| StoreError::io_at(&event_file.path, e))?;
+            file.read_exact_at(&mut bytes, offset)
+                .map_err(|e| StoreError::io_at(&event_file.path, e))?;
             for (record_index, chunk) in bytes.chunks_exact(EVENT_RECORD_BYTES).enumerate() {
                 match Event::decode(chunk) {
                     Ok(event) if event.seq == start_seq + record_index as u64 => {
@@ -568,7 +709,11 @@ impl Snapshot {
             }
             if file_index + 1 < self.events.len() && output.len() < limit {
                 let next_first = self.events[file_index + 1].meta.first_seq;
-                if output.last().is_some_and(|event| event.seq + 1 != next_first) && event_file.meta.closed {
+                if output
+                    .last()
+                    .is_some_and(|event| event.seq + 1 != next_first)
+                    && event_file.meta.closed
+                {
                     return Err(StoreError::integrity("event files have a sequence gap"));
                 }
             }
@@ -580,11 +725,14 @@ impl Snapshot {
         let mut tail = self.tail.lock();
         if let Some(index) = tail.journal_index {
             let journal = &self.journals[index];
-            let file = File::open(&journal.path).map_err(|e| StoreError::io_at(&journal.path, e))?;
+            let file =
+                File::open(&journal.path).map_err(|e| StoreError::io_at(&journal.path, e))?;
             let scan = scan_journal_file(&file, &journal.path, tail.journal_scanned)?;
             if let Some(first) = scan.entries.first() {
                 if first.seq != tail.journal_next_seq {
-                    return Err(StoreError::integrity("active journal tail sequence discontinuity"));
+                    return Err(StoreError::integrity(
+                        "active journal tail sequence discontinuity",
+                    ));
                 }
             }
             if !scan.entries.is_empty() {
@@ -602,13 +750,19 @@ impl Snapshot {
         }
         if let Some(index) = tail.event_index {
             let event_file = &self.events[index];
-            let file = File::open(&event_file.path).map_err(|e| StoreError::io_at(&event_file.path, e))?;
-            let file_len = file.metadata().map_err(|e| StoreError::io_at(&event_file.path, e))?.len();
-            let complete = (file_len.saturating_sub(tail.event_scanned)) / EVENT_RECORD_BYTES as u64;
+            let file =
+                File::open(&event_file.path).map_err(|e| StoreError::io_at(&event_file.path, e))?;
+            let file_len = file
+                .metadata()
+                .map_err(|e| StoreError::io_at(&event_file.path, e))?
+                .len();
+            let complete =
+                (file_len.saturating_sub(tail.event_scanned)) / EVENT_RECORD_BYTES as u64;
             let mut offset = tail.event_scanned;
             for record_index in 0..complete {
                 let mut bytes = [0_u8; EVENT_RECORD_BYTES];
-                file.read_exact_at(&mut bytes, offset).map_err(|e| StoreError::io_at(&event_file.path, e))?;
+                file.read_exact_at(&mut bytes, offset)
+                    .map_err(|e| StoreError::io_at(&event_file.path, e))?;
                 match Event::decode(&bytes) {
                     Ok(event) if event.seq == tail.event_next_seq + record_index => {
                         if event.kind == super::EventKind::Record {
@@ -622,14 +776,21 @@ impl Snapshot {
                 }
             }
             tail.event_scanned = offset;
-            tail.event_next_seq = event_file.meta.first_seq + (offset - FILE_HEADER_BYTES as u64) / EVENT_RECORD_BYTES as u64;
+            tail.event_next_seq = event_file.meta.first_seq
+                + (offset - FILE_HEADER_BYTES as u64) / EVENT_RECORD_BYTES as u64;
         }
         Ok(())
     }
 }
 
 fn insert_head(head: &mut HashMap<u32, HeadLocation>, file: usize, entry: &JournalEntry) {
-    let location = HeadLocation { file: file as u32, offset: entry.offset, len: entry.len, seq: entry.seq, id: entry.id.0 };
+    let location = HeadLocation {
+        file: file as u32,
+        offset: entry.offset,
+        len: entry.len,
+        seq: entry.seq,
+        id: entry.id.0,
+    };
     match head.entry(entry.id.0) {
         std::collections::hash_map::Entry::Vacant(slot) => {
             slot.insert(location);
@@ -688,7 +849,8 @@ impl Reader {
 
     pub fn open_with_paths(paths: StorePaths, opts: ReaderOpts) -> Result<Self, StoreError> {
         let manifest = Manifest::load(&paths.root)?;
-        let metadata = fs::metadata(paths.manifest()).map_err(|e| StoreError::io_at(paths.manifest(), e))?;
+        let metadata =
+            fs::metadata(paths.manifest()).map_err(|e| StoreError::io_at(paths.manifest(), e))?;
         let block_cache = Cache::builder()
             .max_capacity(opts.block_cache_bytes)
             .weigher(|_, block: &Arc<super::Block>| block.weight().min(u32::MAX as u64) as u32)
@@ -709,7 +871,10 @@ impl Reader {
             block_cache,
             block_cache_misses,
             opts,
-            refresh: Mutex::new(RefreshState { last_manifest: now, last_tail: now }),
+            refresh: Mutex::new(RefreshState {
+                last_manifest: now,
+                last_tail: now,
+            }),
         })
     }
 
@@ -785,11 +950,12 @@ impl Reader {
         if let Some(index) = journal_index {
             let mut head = snapshot.head.write();
             for entry in entries {
-                if !snapshot.journals[index].meta.sealed
-                    && entry.seq > snapshot.manifest.sealed_seq
+                if !snapshot.journals[index].meta.sealed && entry.seq > snapshot.manifest.sealed_seq
                 {
                     insert_head(&mut head, index, entry);
-                    snapshot.max_unsealed_id.fetch_max(entry.id.0, Ordering::AcqRel);
+                    snapshot
+                        .max_unsealed_id
+                        .fetch_max(entry.id.0, Ordering::AcqRel);
                 }
                 snapshot.high_seq.fetch_max(entry.seq, Ordering::AcqRel);
             }
@@ -801,7 +967,9 @@ impl Reader {
         }
         if let Some(last) = entries.last() {
             tail.journal_next_seq = last.seq + 1;
-            snapshot.newest_ingested_at.store(last.ingested_at, Ordering::Release);
+            snapshot
+                .newest_ingested_at
+                .store(last.ingested_at, Ordering::Release);
         }
         journal_index.is_some() && event_index.is_some()
     }
