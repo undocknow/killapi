@@ -22,7 +22,12 @@ pub struct StorePaths {
 impl StorePaths {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
-        Self::with_directories(root.clone(), root.join("packs"), root.join("events"), root.join("journal"))
+        Self::with_directories(
+            root.clone(),
+            root.join("packs"),
+            root.join("events"),
+            root.join("journal"),
+        )
     }
 
     pub fn with_directories(
@@ -50,7 +55,13 @@ impl StorePaths {
     }
 
     pub fn ensure(&self) -> Result<(), StoreError> {
-        for path in [&self.root, &self.packs, &self.events, &self.journal, &self.tmp] {
+        for path in [
+            &self.root,
+            &self.packs,
+            &self.events,
+            &self.journal,
+            &self.tmp,
+        ] {
             fs::create_dir_all(path).map_err(|e| StoreError::io_at(path, e))?;
         }
         Ok(())
@@ -150,7 +161,9 @@ impl Manifest {
         let mut previous_pack = None;
         for pack in &self.packs {
             if previous_pack.is_some_and(|n| pack.n <= n) {
-                return Err(StoreError::invalid("manifest packs are not strictly ordered"));
+                return Err(StoreError::invalid(
+                    "manifest packs are not strictly ordered",
+                ));
             }
             previous_pack = Some(pack.n);
             if pack.records == 0 && (pack.min_id != 0 || pack.max_id != 0) {
@@ -166,25 +179,37 @@ impl Manifest {
     /// Atomically replaces MANIFEST.json, including file and directory fsyncs.
     pub fn commit(&self, root: &Path) -> Result<(), StoreError> {
         self.validate()?;
-        atomic_write(&StorePaths::new(root).manifest(), &serde_json::to_vec_pretty(self)?)
+        atomic_write(
+            &StorePaths::new(root).manifest(),
+            &serde_json::to_vec_pretty(self)?,
+        )
     }
 }
 
 pub fn now() -> u32 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as u32
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as u32
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
-    let parent = path.parent().ok_or_else(|| StoreError::invalid("atomic write path has no parent"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| StoreError::invalid("atomic write path has no parent"))?;
     fs::create_dir_all(parent).map_err(|e| StoreError::io_at(parent, e))?;
     loop {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("manifest");
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("manifest");
         let tmp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
         match OpenOptions::new().create_new(true).write(true).open(&tmp) {
             Ok(mut file) => {
                 let result = (|| {
-                    file.write_all(bytes).map_err(|e| StoreError::io_at(&tmp, e))?;
+                    file.write_all(bytes)
+                        .map_err(|e| StoreError::io_at(&tmp, e))?;
                     file.sync_all().map_err(|e| StoreError::io_at(&tmp, e))?;
                     fs::rename(&tmp, path).map_err(|e| StoreError::io_at(path, e))?;
                     sync_dir(parent)?;
@@ -202,7 +227,9 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> 
 }
 
 pub(crate) fn sync_dir(path: &Path) -> Result<(), StoreError> {
-    File::open(path).and_then(|dir| dir.sync_all()).map_err(|e| StoreError::io_at(path, e))
+    File::open(path)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| StoreError::io_at(path, e))
 }
 
 #[cfg(test)]

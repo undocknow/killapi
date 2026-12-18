@@ -1,5 +1,9 @@
 use super::StoreError;
-use std::{sync::Arc, thread, time::{Duration, Instant}};
+use std::{
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 use tokio::sync::oneshot;
 
 struct Job {
@@ -21,11 +25,13 @@ impl IoPool {
         let (sender, receiver) = flume::bounded::<Job>(queue.max(1));
         for index in 0..threads {
             let receiver = receiver.clone();
-            thread::Builder::new().name(format!("kb-store-io-{index}")).spawn(move || {
-                while let Ok(job) = receiver.recv() {
-                    (job.run)();
-                }
-            })?;
+            thread::Builder::new()
+                .name(format!("kb-store-io-{index}"))
+                .spawn(move || {
+                    while let Ok(job) = receiver.recv() {
+                        (job.run)();
+                    }
+                })?;
         }
         Ok(Self { sender, threads })
     }
@@ -94,11 +100,13 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let first_pool = pool.clone();
         let first = tokio::spawn(async move {
-            first_pool.run(move || {
-                started_tx.try_send(()).unwrap();
-                release_rx.recv().unwrap();
-                Ok(())
-            }).await
+            first_pool
+                .run(move || {
+                    started_tx.try_send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                })
+                .await
         });
         started_rx.recv().await.unwrap();
         let second_pool = pool.clone();
@@ -106,7 +114,10 @@ mod tests {
         while pool.queued() == 0 {
             tokio::task::yield_now().await;
         }
-        assert!(matches!(pool.run(|| Ok(())).await, Err(StoreError::Unavailable { retry_after: 1 })));
+        assert!(matches!(
+            pool.run(|| Ok(())).await,
+            Err(StoreError::Unavailable { retry_after: 1 })
+        ));
         release_tx.send(()).unwrap();
         first.await.unwrap().unwrap();
         second.await.unwrap().unwrap();

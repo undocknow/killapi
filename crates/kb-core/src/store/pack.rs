@@ -1,6 +1,7 @@
 use super::{
-    FILE_HEADER_BYTES, PACK_BITMAP_BYTES, PACK_FOOTER_BYTES, PACK_SLOTS, PACK_TABLE_BYTES, PackMeta,
-    Record, StoreError, file_sha256, manifest::sync_dir, put_u16, put_u32, read_u16, read_u32, read_u64,
+    FILE_HEADER_BYTES, PACK_BITMAP_BYTES, PACK_FOOTER_BYTES, PACK_SLOTS, PACK_TABLE_BYTES,
+    PackMeta, Record, StoreError, file_sha256, manifest::sync_dir, put_u16, put_u32, read_u16,
+    read_u32, read_u64,
 };
 use crate::ids::{Hash20, KillId};
 use bytes::{Bytes, BytesMut};
@@ -12,7 +13,10 @@ use std::{
     io::{Read, Write},
     os::unix::fs::FileExt,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::{AtomicU64, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -49,25 +53,33 @@ pub struct Block {
 impl Block {
     pub fn encode(records: &[Record]) -> Result<Bytes, StoreError> {
         if records.len() > PACK_SLOTS {
-            return Err(StoreError::invalid("a pack block holds at most 256 records"));
+            return Err(StoreError::invalid(
+                "a pack block holds at most 256 records",
+            ));
         }
         if records.windows(2).any(|pair| pair[0].id >= pair[1].id) {
             return Err(StoreError::invalid("block ids are not strictly ascending"));
         }
         if let Some(first) = records.first() {
             let block_base = first.id.0 & !0xff;
-            if records.iter().any(|record| record.id.0 & !0xff != block_base) {
+            if records
+                .iter()
+                .any(|record| record.id.0 & !0xff != block_base)
+            {
                 return Err(StoreError::invalid("block records cross a 256-id slot"));
             }
         }
         let count = records.len();
-        let column_bytes = count.checked_mul(27).and_then(|n| n.checked_add(2))
+        let column_bytes = count
+            .checked_mul(27)
+            .and_then(|n| n.checked_add(2))
             .ok_or_else(|| StoreError::invalid("block column length overflow"))?;
         let body_bytes = records.iter().try_fold(0_usize, |sum, record| {
             if record.body.len() > u32::MAX as usize {
                 return Err(StoreError::invalid("block body exceeds u32"));
             }
-            sum.checked_add(record.body.len()).ok_or_else(|| StoreError::invalid("block body length overflow"))
+            sum.checked_add(record.body.len())
+                .ok_or_else(|| StoreError::invalid("block body length overflow"))
         })?;
         let mut out = BytesMut::with_capacity(column_bytes + body_bytes);
         out.extend_from_slice(&(count as u16).to_le_bytes());
@@ -101,10 +113,18 @@ impl Block {
             return Err(StoreError::integrity("block count exceeds 256"));
         }
         let ids = 2_usize;
-        let fmts = ids.checked_add(count).ok_or_else(|| StoreError::integrity("block offset overflow"))?;
-        let lens = fmts.checked_add(count * 2).ok_or_else(|| StoreError::integrity("block offset overflow"))?;
-        let hashes = lens.checked_add(count * 4).ok_or_else(|| StoreError::integrity("block offset overflow"))?;
-        let bodies = hashes.checked_add(count * 20).ok_or_else(|| StoreError::integrity("block offset overflow"))?;
+        let fmts = ids
+            .checked_add(count)
+            .ok_or_else(|| StoreError::integrity("block offset overflow"))?;
+        let lens = fmts
+            .checked_add(count * 2)
+            .ok_or_else(|| StoreError::integrity("block offset overflow"))?;
+        let hashes = lens
+            .checked_add(count * 4)
+            .ok_or_else(|| StoreError::integrity("block offset overflow"))?;
+        let bodies = hashes
+            .checked_add(count * 20)
+            .ok_or_else(|| StoreError::integrity("block offset overflow"))?;
         if bodies > data.len() {
             return Err(StoreError::integrity("truncated block columns"));
         }
@@ -115,29 +135,43 @@ impl Block {
         for index in 0..count {
             let low = data[ids + index];
             if previous.is_some_and(|previous| low <= previous) {
-                return Err(StoreError::integrity("block ids are not strictly ascending"));
+                return Err(StoreError::integrity(
+                    "block ids are not strictly ascending",
+                ));
             }
             previous = Some(low);
             let id_number = base | low as u32;
-            let id = KillId::try_from(id_number).map_err(|e| StoreError::integrity(e.to_string()))?;
+            let id =
+                KillId::try_from(id_number).map_err(|e| StoreError::integrity(e.to_string()))?;
             let fmt = read_u16(&data, fmts + index * 2);
             if fmt == 0 {
                 return Err(StoreError::integrity("block record format id is zero"));
             }
             let body_len = read_u32(&data, lens + index * 4) as usize;
-            let end = body_offset.checked_add(body_len).ok_or_else(|| StoreError::integrity("block body offset overflow"))?;
+            let end = body_offset
+                .checked_add(body_len)
+                .ok_or_else(|| StoreError::integrity("block body offset overflow"))?;
             if end > data.len() {
                 return Err(StoreError::integrity("truncated block body"));
             }
             let mut hash = [0_u8; 20];
             hash.copy_from_slice(&data[hashes + index * 20..hashes + (index + 1) * 20]);
-            entries.push(BlockEntry { id, fmt, hash: Hash20(hash), body_offset, body_len });
+            entries.push(BlockEntry {
+                id,
+                fmt,
+                hash: Hash20(hash),
+                body_offset,
+                body_len,
+            });
             body_offset = end;
         }
         if body_offset != data.len() {
             return Err(StoreError::integrity("trailing bytes in decoded block"));
         }
-        Ok(Self { data, entries: entries.into_boxed_slice() })
+        Ok(Self {
+            data,
+            entries: entries.into_boxed_slice(),
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -153,7 +187,10 @@ impl Block {
     }
 
     pub fn get(&self, id: u32) -> Option<Record> {
-        self.entries.iter().position(|entry| entry.id.0 == id).map(|index| self.record_at(index))
+        self.entries
+            .iter()
+            .position(|entry| entry.id.0 == id)
+            .map(|index| self.record_at(index))
     }
 
     fn record_at(&self, index: usize) -> Record {
@@ -163,7 +200,9 @@ impl Block {
             hash: entry.hash,
             fmt: entry.fmt,
             ingested_at: 0,
-            body: self.data.slice(entry.body_offset..entry.body_offset + entry.body_len),
+            body: self
+                .data
+                .slice(entry.body_offset..entry.body_offset + entry.body_len),
         }
     }
 
@@ -187,7 +226,8 @@ fn decompress_block(data: &[u8]) -> Result<Bytes, StoreError> {
         .map_err(|error| StoreError::integrity(format!("invalid zstd frame: {error}")))?;
     let mut decoder = decoder.take(u32::MAX as u64 + 1);
     let mut decoded = Vec::new();
-    decoder.read_to_end(&mut decoded)
+    decoder
+        .read_to_end(&mut decoded)
         .map_err(|error| StoreError::integrity(format!("invalid zstd block: {error}")))?;
     if decoded.len() > u32::MAX as usize {
         return Err(StoreError::integrity("decompressed block exceeds 4 GiB"));
@@ -211,21 +251,33 @@ pub struct PackHandle {
 impl PackHandle {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let file = File::open(path).map_err(|e| StoreError::io_at(path, e))?;
-        let file_len = file.metadata().map_err(|e| StoreError::io_at(path, e))?.len();
-        if file_len < (FILE_HEADER_BYTES + PACK_BITMAP_BYTES + PACK_TABLE_BYTES + PACK_FOOTER_BYTES) as u64
+        let file_len = file
+            .metadata()
+            .map_err(|e| StoreError::io_at(path, e))?
+            .len();
+        if file_len
+            < (FILE_HEADER_BYTES + PACK_BITMAP_BYTES + PACK_TABLE_BYTES + PACK_FOOTER_BYTES) as u64
             || file_len > u32::MAX as u64
         {
-            return Err(StoreError::integrity(format!("invalid pack file length {file_len}")));
+            return Err(StoreError::integrity(format!(
+                "invalid pack file length {file_len}"
+            )));
         }
         let mut header = [0_u8; FILE_HEADER_BYTES];
-        file.read_exact_at(&mut header, 0).map_err(|e| StoreError::io_at(path, e))?;
-        if &header[..4] != HEADER_MAGIC || read_u16(&header, 4) != VERSION || read_u16(&header, 6) != 0 {
+        file.read_exact_at(&mut header, 0)
+            .map_err(|e| StoreError::io_at(path, e))?;
+        if &header[..4] != HEADER_MAGIC
+            || read_u16(&header, 4) != VERSION
+            || read_u16(&header, 6) != 0
+        {
             return Err(StoreError::integrity("invalid pack header"));
         }
         let mut footer = [0_u8; PACK_FOOTER_BYTES];
         file.read_exact_at(&mut footer, file_len - PACK_FOOTER_BYTES as u64)
             .map_err(|e| StoreError::io_at(path, e))?;
-        if &footer[..4] != FOOTER_MAGIC || read_u16(&footer, 4) != VERSION || footer[7] != 0
+        if &footer[..4] != FOOTER_MAGIC
+            || read_u16(&footer, 4) != VERSION
+            || footer[7] != 0
             || footer[44..].iter().any(|byte| *byte != 0)
         {
             return Err(StoreError::integrity("invalid pack footer"));
@@ -233,10 +285,14 @@ impl PackHandle {
         let pack_no = read_u32(&footer, 8);
         let generation = read_u32(&footer, 12);
         if pack_no > u16::MAX as u32 {
-            return Err(StoreError::integrity("pack number exceeds the u32 id space"));
+            return Err(StoreError::integrity(
+                "pack number exceeds the u32 id space",
+            ));
         }
         if read_u32(&header, 8) != pack_no || read_u32(&header, 12) != generation {
-            return Err(StoreError::integrity("pack header/footer identity mismatch"));
+            return Err(StoreError::integrity(
+                "pack header/footer identity mismatch",
+            ));
         }
         let bitmap_off = read_u32(&footer, 28);
         let table_off = read_u32(&footer, 32);
@@ -247,7 +303,8 @@ impl PackHandle {
             return Err(StoreError::integrity("invalid pack metadata offsets"));
         }
         let mut metadata = vec![0_u8; PACK_BITMAP_BYTES + PACK_TABLE_BYTES];
-        file.read_exact_at(&mut metadata, bitmap_off as u64).map_err(|e| StoreError::io_at(path, e))?;
+        file.read_exact_at(&mut metadata, bitmap_off as u64)
+            .map_err(|e| StoreError::io_at(path, e))?;
         if xxh3_64(&metadata) != read_u64(&footer, 36) {
             return Err(StoreError::integrity("pack bitmap/table xxh3 mismatch"));
         }
@@ -265,27 +322,43 @@ impl PackHandle {
                 reserved: read_u16(&metadata, at + 10),
             };
             if entry.reserved != 0 {
-                return Err(StoreError::integrity("pack table reserved field is nonzero"));
+                return Err(StoreError::integrity(
+                    "pack table reserved field is nonzero",
+                ));
             }
-            let bitmap_count = bitmap[slot * 32..(slot + 1) * 32].iter().map(|byte| byte.count_ones()).sum::<u32>();
+            let bitmap_count = bitmap[slot * 32..(slot + 1) * 32]
+                .iter()
+                .map(|byte| byte.count_ones())
+                .sum::<u32>();
             if entry.len == 0 {
                 if entry.count != 0 || bitmap_count != 0 {
                     return Err(StoreError::integrity("empty pack slot has records"));
                 }
             } else {
-                if entry.offset as u64 != cursor || entry.count == 0 || bitmap_count != entry.count as u32 {
-                    return Err(StoreError::integrity("pack table/bitmap count or offset mismatch"));
+                if entry.offset as u64 != cursor
+                    || entry.count == 0
+                    || bitmap_count != entry.count as u32
+                {
+                    return Err(StoreError::integrity(
+                        "pack table/bitmap count or offset mismatch",
+                    ));
                 }
-                let end = cursor.checked_add(entry.len as u64).ok_or_else(|| StoreError::integrity("pack block overflow"))?;
+                let end = cursor
+                    .checked_add(entry.len as u64)
+                    .ok_or_else(|| StoreError::integrity("pack block overflow"))?;
                 if end > bitmap_off as u64 {
                     return Err(StoreError::integrity("pack block overlaps metadata"));
                 }
                 cursor = end;
-                records = records.checked_add(entry.count as u32).ok_or_else(|| StoreError::integrity("pack record overflow"))?;
+                records = records
+                    .checked_add(entry.count as u32)
+                    .ok_or_else(|| StoreError::integrity("pack record overflow"))?;
             }
         }
         if cursor != bitmap_off as u64 || records != read_u32(&footer, 16) {
-            return Err(StoreError::integrity("pack blocks or footer record count mismatch"));
+            return Err(StoreError::integrity(
+                "pack blocks or footer record count mismatch",
+            ));
         }
         let min_id = read_u32(&footer, 20);
         let max_id = read_u32(&footer, 24);
@@ -306,15 +379,33 @@ impl PackHandle {
         })
     }
 
-    pub const fn pack_no(&self) -> u32 { self.pack_no }
-    pub const fn generation(&self) -> u32 { self.generation }
-    pub const fn records(&self) -> u32 { self.records }
-    pub const fn file_len(&self) -> u64 { self.file_len }
-    pub const fn min_id(&self) -> u32 { self.min_id }
-    pub const fn max_id(&self) -> u32 { self.max_id }
-    pub fn path(&self) -> &Path { &self.path }
-    pub fn bitmap(&self) -> &[u8; PACK_BITMAP_BYTES] { &self.bitmap }
-    pub fn table(&self) -> &[RawBlockEntry; PACK_SLOTS] { &self.table }
+    pub const fn pack_no(&self) -> u32 {
+        self.pack_no
+    }
+    pub const fn generation(&self) -> u32 {
+        self.generation
+    }
+    pub const fn records(&self) -> u32 {
+        self.records
+    }
+    pub const fn file_len(&self) -> u64 {
+        self.file_len
+    }
+    pub const fn min_id(&self) -> u32 {
+        self.min_id
+    }
+    pub const fn max_id(&self) -> u32 {
+        self.max_id
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub fn bitmap(&self) -> &[u8; PACK_BITMAP_BYTES] {
+        &self.bitmap
+    }
+    pub fn table(&self) -> &[RawBlockEntry; PACK_SLOTS] {
+        &self.table
+    }
 
     pub fn has(&self, id: u32) -> bool {
         if id >> 16 != self.pack_no {
@@ -325,33 +416,48 @@ impl PackHandle {
     }
 
     pub fn compressed_block(&self, slot: usize) -> Result<Bytes, StoreError> {
-        let entry = self.table.get(slot).ok_or_else(|| StoreError::invalid("invalid block slot"))?;
+        let entry = self
+            .table
+            .get(slot)
+            .ok_or_else(|| StoreError::invalid("invalid block slot"))?;
         if entry.len == 0 {
             return Ok(Bytes::new());
         }
         let mut bytes = vec![0_u8; entry.len as usize];
         let file = File::open(&*self.path).map_err(|e| StoreError::io_at(&*self.path, e))?;
-        file.read_exact_at(&mut bytes, entry.offset as u64).map_err(|e| StoreError::io_at(&*self.path, e))?;
+        file.read_exact_at(&mut bytes, entry.offset as u64)
+            .map_err(|e| StoreError::io_at(&*self.path, e))?;
         Ok(Bytes::from(bytes))
     }
 
     pub fn load_block(&self, slot: usize) -> Result<Arc<Block>, StoreError> {
         let compressed = self.compressed_block(slot)?;
         if compressed.is_empty() {
-            return Ok(Arc::new(Block { data: Bytes::from_static(&[0, 0]), entries: Box::new([]) }));
+            return Ok(Arc::new(Block {
+                data: Bytes::from_static(&[0, 0]),
+                entries: Box::new([]),
+            }));
         }
         let decoded = decompress_block(&compressed)?;
         Ok(Arc::new(Block::decode(self.pack_no, slot, decoded)?))
     }
 
     pub fn iter(self: &Arc<Self>) -> RecordIter {
-        RecordIter { handle: self.clone(), slot: 0, block: None, index: 0, failed: false }
+        RecordIter {
+            handle: self.clone(),
+            slot: 0,
+            block: None,
+            index: 0,
+            failed: false,
+        }
     }
 
     pub fn verify_sha256(&self, expected: &str) -> Result<(), StoreError> {
         let actual = file_sha256(&self.path)?;
         if actual != expected {
-            return Err(StoreError::integrity(format!("pack SHA-256 mismatch: {actual} != {expected}")));
+            return Err(StoreError::integrity(format!(
+                "pack SHA-256 mismatch: {actual} != {expected}"
+            )));
         }
         Ok(())
     }
@@ -359,11 +465,19 @@ impl PackHandle {
 
 fn bitmap_bounds(pack_no: u32, bitmap: &[u8; PACK_BITMAP_BYTES]) -> (u32, u32) {
     let first = bitmap.iter().position(|byte| *byte != 0);
-    let Some(first_byte) = first else { return (0, 0); };
-    let last_byte = bitmap.iter().rposition(|byte| *byte != 0).expect("nonempty bitmap");
+    let Some(first_byte) = first else {
+        return (0, 0);
+    };
+    let last_byte = bitmap
+        .iter()
+        .rposition(|byte| *byte != 0)
+        .expect("nonempty bitmap");
     let low_first = first_byte * 8 + bitmap[first_byte].trailing_zeros() as usize;
     let low_last = last_byte * 8 + (7 - bitmap[last_byte].leading_zeros() as usize);
-    ((pack_no << 16) | low_first as u32, (pack_no << 16) | low_last as u32)
+    (
+        (pack_no << 16) | low_first as u32,
+        (pack_no << 16) | low_last as u32,
+    )
 }
 
 pub struct RecordIter {
@@ -426,7 +540,11 @@ pub struct PackBuild {
 
 impl PackBuilder {
     pub fn new(pack_no: u32, generation: u32) -> Self {
-        Self { pack_no, generation, zstd_level: DEFAULT_ZSTD_LEVEL }
+        Self {
+            pack_no,
+            generation,
+            zstd_level: DEFAULT_ZSTD_LEVEL,
+        }
     }
 
     pub fn with_zstd_level(mut self, level: i32) -> Self {
@@ -454,7 +572,10 @@ impl PackBuilder {
         let mut touched: BTreeMap<usize, BTreeMap<u8, Record>> = BTreeMap::new();
         for record in new_records {
             if record.id.0 >> 16 != self.pack_no {
-                return Err(StoreError::invalid(format!("record {} is outside pack {}", record.id, self.pack_no)));
+                return Err(StoreError::invalid(format!(
+                    "record {} is outside pack {}",
+                    record.id, self.pack_no
+                )));
             }
             let slot = ((record.id.0 >> 8) & 0xff) as usize;
             let low = (record.id.0 & 0xff) as u8;
@@ -474,9 +595,17 @@ impl PackBuilder {
         let final_path = packs_dir.join(format!("{:06}.{:04}.kmp", self.pack_no, self.generation));
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temp_path = packs_dir.join(".tmp").join(format!(
-            "{:06}.{:04}.{}.{}.tmp", self.pack_no, self.generation, std::process::id(), sequence
+            "{:06}.{:04}.{}.{}.tmp",
+            self.pack_no,
+            self.generation,
+            std::process::id(),
+            sequence
         ));
-        let file = OpenOptions::new().create_new(true).read(true).write(true).open(&temp_path)
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&temp_path)
             .map_err(|e| StoreError::io_at(&temp_path, e))?;
         let result = self.write_pack(file, old, &touched);
         let writer = match result {
@@ -488,7 +617,10 @@ impl PackBuilder {
         };
         let size = writer.position;
         let sha256 = hex::encode(writer.hasher.clone().finalize());
-        writer.file.sync_all().map_err(|e| StoreError::io_at(&temp_path, e))?;
+        writer
+            .file
+            .sync_all()
+            .map_err(|e| StoreError::io_at(&temp_path, e))?;
         drop(writer.file);
         fs::rename(&temp_path, &final_path).map_err(|e| StoreError::io_at(&final_path, e))?;
         sync_dir(packs_dir)?;
@@ -503,7 +635,11 @@ impl PackBuilder {
             max_id: handle.max_id,
             sha256: Some(sha256),
         };
-        Ok(PackBuild { path: final_path, meta, handle })
+        Ok(PackBuild {
+            path: final_path,
+            meta,
+            handle,
+        })
     }
 
     fn write_pack(
@@ -558,7 +694,8 @@ impl PackBuilder {
                 writer.write_all(&compressed)?;
                 table[slot] = RawBlockEntry {
                     offset,
-                    len: u32::try_from(compressed.len()).map_err(|_| StoreError::invalid("compressed block exceeds u32"))?,
+                    len: u32::try_from(compressed.len())
+                        .map_err(|_| StoreError::invalid("compressed block exceeds u32"))?,
                     count: records.len() as u16,
                     reserved: 0,
                 };
@@ -571,7 +708,10 @@ impl PackBuilder {
                 if old_entry.len != 0 {
                     let raw = old.compressed_block(slot)?;
                     writer.write_all(&raw)?;
-                    table[slot] = RawBlockEntry { offset, ..old_entry };
+                    table[slot] = RawBlockEntry {
+                        offset,
+                        ..old_entry
+                    };
                     bitmap[slot * 32..(slot + 1) * 32]
                         .copy_from_slice(&old.bitmap[slot * 32..(slot + 1) * 32]);
                 } else {
@@ -624,7 +764,11 @@ struct HashFile {
 
 impl HashFile {
     fn new(file: File) -> Self {
-        Self { file, hasher: Sha256::new(), position: 0 }
+        Self {
+            file,
+            hasher: Sha256::new(),
+            position: 0,
+        }
     }
 
     fn checked_u32(&self) -> Result<u32, StoreError> {
@@ -632,7 +776,10 @@ impl HashFile {
     }
 
     fn write_all(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
-        let end = self.position.checked_add(bytes.len() as u64).ok_or_else(|| StoreError::invalid("pack length overflow"))?;
+        let end = self
+            .position
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| StoreError::invalid("pack length overflow"))?;
         if end > u32::MAX as u64 {
             return Err(StoreError::invalid("pack exceeds 4 GiB - 1"));
         }
@@ -648,15 +795,27 @@ mod tests {
     use super::*;
 
     fn record(id: u32, byte: u8, body: Bytes) -> Record {
-        Record { id: KillId(id), hash: Hash20([byte; 20]), fmt: 1, ingested_at: 0, body }
+        Record {
+            id: KillId(id),
+            hash: Hash20([byte; 20]),
+            fmt: 1,
+            ingested_at: 0,
+            body,
+        }
     }
 
     #[test]
     fn block_round_trips_empty_one_full_and_large_body() {
         for count in [0_usize, 1, 256] {
-            let records: Vec<_> = (0..count).map(|index| {
-                record(0x123400 + index as u32, index as u8, Bytes::from(vec![index as u8; index * 3]))
-            }).collect();
+            let records: Vec<_> = (0..count)
+                .map(|index| {
+                    record(
+                        0x123400 + index as u32,
+                        index as u8,
+                        Bytes::from(vec![index as u8; index * 3]),
+                    )
+                })
+                .collect();
             let encoded = Block::encode(&records).unwrap();
             let decoded = Block::decode(0x12, 0x34, encoded).unwrap();
             assert_eq!(decoded.len(), count);
@@ -674,18 +833,37 @@ mod tests {
     #[test]
     fn merge_copies_untouched_frames_verbatim() {
         let temp = tempfile::tempdir().unwrap();
-        let old = PackBuilder::new(1, 1).with_zstd_level(3).merge(None, [
-            record(0x10001, 1, Bytes::from_static(b"one")),
-            record(0x10201, 2, Bytes::from_static(b"two")),
-        ], temp.path()).unwrap();
-        let new = PackBuilder::new(1, 2).with_zstd_level(3).merge(
-            Some(&old.handle),
-            [record(0x10101, 3, Bytes::from_static(b"straggler"))],
-            temp.path(),
-        ).unwrap();
-        assert_eq!(old.handle.compressed_block(0).unwrap(), new.handle.compressed_block(0).unwrap());
-        assert_eq!(old.handle.compressed_block(2).unwrap(), new.handle.compressed_block(2).unwrap());
-        assert_ne!(old.handle.compressed_block(1).unwrap(), new.handle.compressed_block(1).unwrap());
+        let old = PackBuilder::new(1, 1)
+            .with_zstd_level(3)
+            .merge(
+                None,
+                [
+                    record(0x10001, 1, Bytes::from_static(b"one")),
+                    record(0x10201, 2, Bytes::from_static(b"two")),
+                ],
+                temp.path(),
+            )
+            .unwrap();
+        let new = PackBuilder::new(1, 2)
+            .with_zstd_level(3)
+            .merge(
+                Some(&old.handle),
+                [record(0x10101, 3, Bytes::from_static(b"straggler"))],
+                temp.path(),
+            )
+            .unwrap();
+        assert_eq!(
+            old.handle.compressed_block(0).unwrap(),
+            new.handle.compressed_block(0).unwrap()
+        );
+        assert_eq!(
+            old.handle.compressed_block(2).unwrap(),
+            new.handle.compressed_block(2).unwrap()
+        );
+        assert_ne!(
+            old.handle.compressed_block(1).unwrap(),
+            new.handle.compressed_block(1).unwrap()
+        );
         assert!(new.handle.has(0x10001));
         assert!(new.handle.has(0x10101));
         assert!(new.handle.has(0x10201));

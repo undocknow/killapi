@@ -23,7 +23,9 @@ impl FormatOrigin {
         match value {
             "esi" => Ok(Self::Esi),
             "everef" => Ok(Self::Everef),
-            _ => Err(StoreError::invalid(format!("unknown format origin {value:?}"))),
+            _ => Err(StoreError::invalid(format!(
+                "unknown format origin {value:?}"
+            ))),
         }
     }
 }
@@ -55,7 +57,12 @@ impl FormatInfo {
     }
 
     pub fn fmt_key(&self) -> String {
-        format!("{};{};{}", self.family, self.compat.as_deref().unwrap_or(""), self.origin.as_str())
+        format!(
+            "{};{};{}",
+            self.family,
+            self.compat.as_deref().unwrap_or(""),
+            self.origin.as_str()
+        )
     }
 
     pub fn http_header(&self) -> String {
@@ -76,15 +83,23 @@ impl FormatInfo {
 pub fn parse_fmt_key(key: &str) -> Result<(&str, Option<String>, FormatOrigin), StoreError> {
     let mut parts = key.split(';');
     let family = parts.next().unwrap_or_default();
-    let compat = parts.next().ok_or_else(|| StoreError::invalid("format key needs three fields"))?;
-    let origin = parts.next().ok_or_else(|| StoreError::invalid("format key needs three fields"))?;
+    let compat = parts
+        .next()
+        .ok_or_else(|| StoreError::invalid("format key needs three fields"))?;
+    let origin = parts
+        .next()
+        .ok_or_else(|| StoreError::invalid("format key needs three fields"))?;
     if parts.next().is_some() || family.is_empty() || family.len() > 255 || key.len() > 255 {
         return Err(StoreError::invalid("invalid format key"));
     }
     if family.bytes().any(|b| b.is_ascii_control() || b == b';') {
         return Err(StoreError::invalid("invalid format family"));
     }
-    Ok((family, (!compat.is_empty()).then(|| compat.to_owned()), FormatOrigin::parse(origin)?))
+    Ok((
+        family,
+        (!compat.is_empty()).then(|| compat.to_owned()),
+        FormatOrigin::parse(origin)?,
+    ))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -97,10 +112,12 @@ impl FormatRegistry {
     pub fn new(formats: Vec<FormatInfo>) -> Result<Self, StoreError> {
         let mut registry = Self::default();
         for (index, format) in formats.into_iter().enumerate() {
-            let expected = u16::try_from(index + 1).map_err(|_| StoreError::invalid("too many formats"))?;
+            let expected =
+                u16::try_from(index + 1).map_err(|_| StoreError::invalid("too many formats"))?;
             if format.id != expected {
                 return Err(StoreError::invalid(format!(
-                    "format id {} is not its 1-based position {expected}", format.id
+                    "format id {} is not its 1-based position {expected}",
+                    format.id
                 )));
             }
             registry.insert(format)?;
@@ -113,12 +130,16 @@ impl FormatRegistry {
     }
 
     pub fn get(&self, id: u16) -> Option<&FormatInfo> {
-        id.checked_sub(1).and_then(|index| self.formats.get(index as usize))
+        id.checked_sub(1)
+            .and_then(|index| self.formats.get(index as usize))
     }
 
     pub fn by_fmt_key(&self, key: &str) -> Result<Option<&FormatInfo>, StoreError> {
         let (family, compat, origin) = parse_fmt_key(key)?;
-        Ok(self.by_key.get(&(family.to_owned(), compat, origin)).and_then(|id| self.get(*id)))
+        Ok(self
+            .by_key
+            .get(&(family.to_owned(), compat, origin))
+            .and_then(|id| self.get(*id)))
     }
 
     pub fn intern(&mut self, key: &str) -> Result<u16, StoreError> {
@@ -137,7 +158,9 @@ impl FormatRegistry {
         let key = (format.family.clone(), format.compat.clone(), format.origin);
         if let Some(existing) = self.by_key.insert(key, format.id) {
             if existing != format.id {
-                return Err(StoreError::invalid("duplicate format key with different ids"));
+                return Err(StoreError::invalid(
+                    "duplicate format key with different ids",
+                ));
             }
         }
         self.formats.push(format);
@@ -158,7 +181,8 @@ pub fn encode_append_frame(record: &Record, fmt_key: &str) -> Result<Bytes, Stor
     if fmt_key.len() > u8::MAX as usize {
         return Err(StoreError::invalid("format key exceeds 255 bytes"));
     }
-    let body_len = u32::try_from(record.body.len()).map_err(|_| StoreError::invalid("body exceeds u32"))?;
+    let body_len =
+        u32::try_from(record.body.len()).map_err(|_| StoreError::invalid("body exceeds u32"))?;
     let mut out = BytesMut::with_capacity(4 + 1 + fmt_key.len() + 20 + 4 + record.body.len());
     out.extend_from_slice(&record.id.0.to_le_bytes());
     out.extend_from_slice(&[fmt_key.len() as u8]);
@@ -174,7 +198,8 @@ pub fn decode_append_frame(bytes: &[u8]) -> Result<(Record, String, usize), Stor
     if bytes.len() < 4 + 1 + 20 + 4 {
         return Err(StoreError::invalid("short append frame"));
     }
-    let id = KillId::try_from(read_u32(bytes, 0)).map_err(|e| StoreError::invalid(e.to_string()))?;
+    let id =
+        KillId::try_from(read_u32(bytes, 0)).map_err(|e| StoreError::invalid(e.to_string()))?;
     let fmt_len = bytes[4] as usize;
     let fixed_end = 4 + 1 + fmt_len + 20 + 4;
     if bytes.len() < fixed_end {
@@ -188,7 +213,9 @@ pub fn decode_append_frame(bytes: &[u8]) -> Result<(Record, String, usize), Stor
     let mut hash = [0_u8; 20];
     hash.copy_from_slice(&bytes[hash_start..hash_start + 20]);
     let body_len = read_u32(bytes, hash_start + 20) as usize;
-    let end = fixed_end.checked_add(body_len).ok_or_else(|| StoreError::invalid("frame length overflow"))?;
+    let end = fixed_end
+        .checked_add(body_len)
+        .ok_or_else(|| StoreError::invalid("frame length overflow"))?;
     if bytes.len() < end {
         return Err(StoreError::invalid("short append frame body"));
     }
@@ -227,6 +254,11 @@ mod tests {
         assert_eq!(decoded.hash, record.hash);
         assert_eq!(decoded.body, record.body);
         assert_eq!(key, "esi-killmail;2020-01-01;esi");
-        assert!(registry.by_fmt_key("esi-killmail;;everef").unwrap().is_some());
+        assert!(
+            registry
+                .by_fmt_key("esi-killmail;;everef")
+                .unwrap()
+                .is_some()
+        );
     }
 }
