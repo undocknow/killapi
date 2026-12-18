@@ -422,7 +422,7 @@ pub fn compile_killmails(
     let first = page_size(first)?;
     let mut builder = FilterBuilder::new(Base::Kills, max_window_days);
     builder.add_filter(filter)?;
-    if after.is_none() && filter.is_none_or(|filter| filter.time.is_none()) {
+    if after.is_none() && filter.is_none() {
         // The table is ordered by (time, id), not by id alone. Keep the
         // first page in the newest partition range; cursor pages use the
         // exact cursor time below and can still reach the complete history.
@@ -705,6 +705,14 @@ mod tests {
                 .sql
                 .contains("ORDER BY k.killmail_time DESC, k.killmail_id DESC")
         );
+
+        let filter = KillmailFilter {
+            system: Some(vec![30_000_142]),
+            ..Default::default()
+        };
+        let query = compile_killmails(Some(&filter), 10, None, Order::Desc, 366).unwrap();
+        assert!(!query.sql.contains("INTERVAL 7 DAY"));
+        assert!(query.sql.contains("k.solar_system_id"));
     }
 
     #[test]

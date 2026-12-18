@@ -245,7 +245,7 @@ curl "$BASE_URL/graphql" \
   --data '{"query":"{ stats(filter: {time: {from: \"2026-01-01T00:00:00Z\", to: \"2026-01-02T00:00:00Z\"}}, groupBy: [DAY], metrics: [KILLS, DAMAGE_TAKEN]) { keys values } }"}'
 ```
 
-Queries are limited to depth 6, complexity 1,000, and 20 aliases. GraphQL reads ClickHouse, so its data can lag the raw store; check `olapStatus` when freshness matters. Introspection is available through the same endpoint for the complete enum and input-field schema.
+Queries are limited to depth 6, complexity 1,000, and 20 aliases. Unfiltered first pages use the latest seven-day window; filtered pages without a time range retain full-history semantics. Cursor pages use `(killmail_time, killmail_id)` ordering and the `killmail_id` lookup index. GraphQL reads ClickHouse, so its data can lag the raw store; check `olapStatus` when freshness matters. Introspection is available through the same endpoint for the complete enum and input-field schema.
 
 ## Parquet ID dumps
 

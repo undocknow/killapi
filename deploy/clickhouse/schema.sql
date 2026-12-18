@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS kb.kills (
     value_total Nullable(Float64),
     fmt UInt16,
     extractor_version UInt16,
-    seq UInt64
+    seq UInt64,
+    INDEX killmail_id_idx killmail_id TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(killmail_time)
