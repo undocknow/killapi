@@ -2,7 +2,6 @@ use crate::{
     etl::Etl,
     search::{SearchOrder, SearchParams, execute},
 };
-use futures_util::stream::{self, StreamExt};
 use kb_core::{
     compat::{CompatBuilder, CompatRecord},
     http::ApiError,
@@ -16,19 +15,27 @@ async fn load_records(
     builder: &CompatBuilder,
     summaries: Vec<KillmailSummary>,
 ) -> Result<Vec<CompatRecord>, ApiError> {
-    let records = stream::iter(summaries.into_iter().map(|summary| async move {
-        let Ok(id) = u32::try_from(summary.killmail_id) else {
-            return Ok(None);
-        };
-        builder.load(store, id).await.map_err(store_error)
-    }))
-    .buffered(16)
-    .collect::<Vec<_>>()
-    .await;
+    let ids = summaries
+        .iter()
+        .filter_map(|summary| u32::try_from(summary.killmail_id).ok())
+        .collect::<Vec<_>>();
+    let records = store.get_many(&ids).await.map_err(store_error)?;
+    let mut formats = std::collections::HashMap::new();
+    for record in records.iter().flatten() {
+        if !formats.contains_key(&record.fmt) {
+            let format = store.format(record.fmt).await.map_err(store_error)?;
+            formats.insert(record.fmt, format);
+        }
+    }
     let mut output = Vec::with_capacity(records.len());
     for record in records {
-        if let Some(record) = record? {
-            output.push(record);
+        if let Some(record) = record {
+            let format = formats.get(&record.fmt).cloned().flatten();
+            output.push(
+                builder
+                    .build_with_format_cache(record, format)
+                    .map_err(store_error)?,
+            );
         }
     }
     Ok(output)

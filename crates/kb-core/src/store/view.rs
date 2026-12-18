@@ -32,6 +32,13 @@ pub struct RecordChunk {
 pub trait StoreView: Send + Sync {
     async fn has(&self, id: u32) -> Result<bool, StoreError>;
     async fn get(&self, id: u32) -> Result<Option<Record>, StoreError>;
+    async fn get_many(&self, ids: &[u32]) -> Result<Vec<Option<Record>>, StoreError> {
+        let mut records = Vec::with_capacity(ids.len());
+        for &id in ids {
+            records.push(self.get(id).await?);
+        }
+        Ok(records)
+    }
     async fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>, StoreError>;
     async fn high_seq(&self) -> Result<u64, StoreError>;
     async fn status(&self) -> Result<RemoteState, StoreError>;
@@ -138,6 +145,36 @@ impl StoreView for LocalStore {
         self.reader.refresh_now()?;
         let snapshot = self.reader.try_snapshot()?;
         self.io.run(move || snapshot.get(id)).await
+    }
+
+    async fn get_many(&self, ids: &[u32]) -> Result<Vec<Option<Record>>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let snapshot = self.reader.try_snapshot()?;
+        let ids = ids.to_vec();
+        let retry_ids = ids.clone();
+        let records = self
+            .io
+            .run(move || {
+                ids.iter()
+                    .map(|id| snapshot.get_current(*id))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+        if records.iter().all(Option::is_some) {
+            return Ok(records);
+        }
+        self.reader.refresh_now()?;
+        let snapshot = self.reader.try_snapshot()?;
+        self.io
+            .run(move || {
+                retry_ids
+                    .iter()
+                    .map(|id| snapshot.get_current(*id))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await
     }
 
     async fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>, StoreError> {
@@ -402,6 +439,26 @@ impl StoreView for RemoteStore {
             ));
         }
         Ok(records.pop())
+    }
+
+    async fn get_many(&self, ids: &[u32]) -> Result<Vec<Option<Record>>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.ensure_formats().await?;
+        let response = self
+            .client
+            .request(Method::POST, "/internal/v1/records")
+            .json(&ids)
+            .send()
+            .await
+            .map_err(remote_error)?;
+        let records = self.records_response(response).await?;
+        let mut by_id = std::collections::HashMap::with_capacity(records.len());
+        for record in records {
+            by_id.insert(record.id.0, record);
+        }
+        Ok(ids.iter().map(|id| by_id.get(id).cloned()).collect())
     }
 
     async fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>, StoreError> {

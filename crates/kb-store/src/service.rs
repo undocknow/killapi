@@ -379,6 +379,7 @@ pub fn router(writer: WriterHandle, auth: InternalAuth, min_free_bytes: u64) -> 
         .route("/internal/v1/formats", get(formats))
         .route("/internal/v1/state", get(state))
         .route("/internal/v1/events", get(events))
+        .route("/internal/v1/records", post(records))
         .route("/internal/v1/records/{id}", get(record).head(record_head))
         .route("/internal/v1/packs/{pack}/frames", get(pack_frames))
         .route("/internal/v1/append", post(append))
@@ -430,6 +431,33 @@ async fn events(
         bytes.extend_from_slice(&event.encode());
     }
     Ok(with_content_type(bytes.freeze(), EVENT_CONTENT_TYPE))
+}
+
+async fn records(
+    State(state): State<AppState>,
+    Json(ids): Json<Vec<u32>>,
+) -> Result<Response, ApiError> {
+    if ids.len() > 2_000 {
+        return Err(ApiError::bad_request("at most 2000 record ids per batch"));
+    }
+    let reader = state.writer.reader.clone();
+    let formats = state.writer.formats.clone();
+    let bytes = store_io(move || {
+        let registry = formats.read().expect("format registry lock");
+        let mut bytes = BytesMut::new();
+        for id in ids {
+            let Some(record) = reader.get(id)? else {
+                continue;
+            };
+            let format = registry
+                .get(record.fmt)
+                .ok_or_else(|| StoreError::invalid("record format is absent"))?;
+            bytes.extend_from_slice(&encode_append_frame(&record, &format.fmt_key())?);
+        }
+        Ok(bytes.freeze())
+    })
+    .await?;
+    Ok(with_content_type(bytes, EVENT_CONTENT_TYPE))
 }
 
 async fn record(

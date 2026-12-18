@@ -131,6 +131,15 @@ async fn remote_store_routes_and_append_validation() {
     assert_eq!(first.body, Bytes::from_static(b"one"));
     assert_eq!(first.hash, Hash20([1; 20]));
     assert_eq!(remote.get(0x30002).await.unwrap(), None);
+    let batch = remote
+        .get_many(&[0x30101, 0x30002, 0x30001, 0x30101])
+        .await
+        .unwrap();
+    assert_eq!(batch.len(), 4);
+    assert_eq!(batch[0].as_ref().unwrap().id.0, 0x30101);
+    assert_eq!(batch[1], None);
+    assert_eq!(batch[2].as_ref().unwrap().id.0, 0x30001);
+    assert_eq!(batch[3].as_ref().unwrap().id.0, 0x30101);
     assert_eq!(remote.high_seq().await.unwrap(), 2);
     assert_eq!(remote.events_after(0, 1).await.unwrap().len(), 1);
     assert_eq!(remote.events_after(1, 10).await.unwrap().len(), 1);

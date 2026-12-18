@@ -145,6 +145,19 @@ impl CompatBuilder {
             .map_err(|error| StoreError::invalid(format!("extract killmail {id}: {error}")))
     }
 
+    pub fn build_with_format_cache(
+        &self,
+        record: Record,
+        format: Option<FormatInfo>,
+    ) -> Result<CompatRecord, StoreError> {
+        let format = format.ok_or_else(|| {
+            StoreError::integrity(format!("record format {} is absent", record.fmt))
+        })?;
+        let id = record.id.0;
+        self.build(record, format)
+            .map_err(|error| StoreError::invalid(format!("extract killmail {id}: {error}")))
+    }
+
     pub fn build(&self, record: Record, format: FormatInfo) -> Result<CompatRecord, ExtractError> {
         let extracted = self.extractors.extract(&format, &record.body, &self.dims)?;
         let space = Space::classify(&self.dims, extracted.system, extracted.region);
