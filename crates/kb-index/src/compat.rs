@@ -2,12 +2,35 @@ use crate::{
     etl::Etl,
     search::{SearchOrder, SearchParams, execute},
 };
+use futures_util::future::join_all;
 use kb_core::{
     compat::{CompatBuilder, CompatRecord},
     http::ApiError,
     store::{StoreError, StoreView},
+    summary::KillmailSummary,
 };
 use std::sync::Arc;
+
+async fn load_records(
+    store: &Arc<dyn StoreView>,
+    builder: &CompatBuilder,
+    summaries: Vec<KillmailSummary>,
+) -> Result<Vec<CompatRecord>, ApiError> {
+    let records = join_all(summaries.into_iter().map(|summary| async move {
+        let Ok(id) = u32::try_from(summary.killmail_id) else {
+            return Ok(None);
+        };
+        builder.load(store, id).await.map_err(store_error)
+    }))
+    .await;
+    let mut output = Vec::with_capacity(records.len());
+    for record in records {
+        if let Some(record) = record? {
+            output.push(record);
+        }
+    }
+    Ok(output)
+}
 
 /// Read a cursor-paginated sequence of indexed records, optionally stopping
 /// after a number of post-filter matches. Provider filters that are not in
@@ -31,13 +54,7 @@ pub(crate) async fn scan(
                 .map_err(|error| ApiError::internal(error.to_string()))?
         };
         let next = response.next;
-        for summary in response.items {
-            let Ok(id) = u32::try_from(summary.killmail_id) else {
-                continue;
-            };
-            let Some(record) = builder.load(store, id).await.map_err(store_error)? else {
-                continue;
-            };
+        for record in load_records(store, builder, response.items).await? {
             if predicate(&record) {
                 output.push(record);
                 if take.is_some_and(|take| output.len() >= take) {
@@ -71,13 +88,7 @@ pub(crate) async fn count(
                 .map_err(|error| ApiError::internal(error.to_string()))?
         };
         let next = response.next;
-        for summary in response.items {
-            let Ok(id) = u32::try_from(summary.killmail_id) else {
-                continue;
-            };
-            let Some(record) = builder.load(store, id).await.map_err(store_error)? else {
-                continue;
-            };
+        for record in load_records(store, builder, response.items).await? {
             if predicate(&record) {
                 count += 1;
             }

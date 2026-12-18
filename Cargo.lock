@@ -2698,6 +2698,7 @@ dependencies = [
  "axum",
  "bytes",
  "clap",
+ "futures-util",
  "hex",
  "http",
  "kb-core",
