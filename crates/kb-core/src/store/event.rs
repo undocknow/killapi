@@ -1,6 +1,6 @@
 use super::{
-    EVENT_RECORD_BYTES, EventMeta, FILE_HEADER_BYTES, StoreError, file_sha256, put_u16,
-    put_u64, read_u16, read_u32, read_u64,
+    EVENT_RECORD_BYTES, EventMeta, FILE_HEADER_BYTES, StoreError, file_sha256, put_u16, put_u64,
+    read_u16, read_u32, read_u64,
 };
 use crate::ids::Hash20;
 use serde::{Deserialize, Serialize};
@@ -84,12 +84,16 @@ impl Event {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, StoreError> {
         if bytes.len() != EVENT_RECORD_BYTES {
-            return Err(StoreError::integrity("event record must be exactly 48 bytes"));
+            return Err(StoreError::integrity(
+                "event record must be exactly 48 bytes",
+            ));
         }
         let expected = read_u32(bytes, 44);
         let actual = crc32c::crc32c(&bytes[..44]);
         if expected != actual {
-            return Err(StoreError::integrity(format!("event CRC mismatch: {expected:08x} != {actual:08x}")));
+            return Err(StoreError::integrity(format!(
+                "event CRC mismatch: {expected:08x} != {actual:08x}"
+            )));
         }
         if bytes[9] != 0 {
             return Err(StoreError::integrity("event reserved byte is nonzero"));
@@ -132,9 +136,13 @@ fn write_header(file: &mut File, first_seq: u64) -> Result<(), StoreError> {
 
 pub(crate) fn read_header(file: &File, path: &Path) -> Result<u64, StoreError> {
     let mut header = [0_u8; FILE_HEADER_BYTES];
-    file.read_exact_at(&mut header, 0).map_err(|e| StoreError::io_at(path, e))?;
+    file.read_exact_at(&mut header, 0)
+        .map_err(|e| StoreError::io_at(path, e))?;
     if &header[..4] != MAGIC || read_u16(&header, 4) != VERSION || read_u16(&header, 6) != 0 {
-        return Err(StoreError::integrity(format!("invalid event header in {}", path.display())));
+        return Err(StoreError::integrity(format!(
+            "invalid event header in {}",
+            path.display()
+        )));
     }
     Ok(read_u64(&header, 8))
 }
@@ -155,7 +163,10 @@ pub fn scan_events(path: &Path) -> Result<EventScan, StoreError> {
 
 fn scan_events_file(file: &File, path: &Path) -> Result<EventScan, StoreError> {
     let first_seq = read_header(file, path)?;
-    let file_len = file.metadata().map_err(|e| StoreError::io_at(path, e))?.len();
+    let file_len = file
+        .metadata()
+        .map_err(|e| StoreError::io_at(path, e))?
+        .len();
     let complete = (file_len.saturating_sub(FILE_HEADER_BYTES as u64)) / EVENT_RECORD_BYTES as u64;
     let mut valid_len = FILE_HEADER_BYTES as u64;
     let mut records = 0_u64;
@@ -163,7 +174,8 @@ fn scan_events_file(file: &File, path: &Path) -> Result<EventScan, StoreError> {
     for index in 0..complete {
         let offset = FILE_HEADER_BYTES as u64 + index * EVENT_RECORD_BYTES as u64;
         let mut bytes = [0_u8; EVENT_RECORD_BYTES];
-        file.read_exact_at(&mut bytes, offset).map_err(|e| StoreError::io_at(path, e))?;
+        file.read_exact_at(&mut bytes, offset)
+            .map_err(|e| StoreError::io_at(path, e))?;
         match Event::decode(&bytes) {
             Ok(event) if event.seq == first_seq + index => {
                 records += 1;
@@ -186,18 +198,66 @@ fn scan_events_file(file: &File, path: &Path) -> Result<EventScan, StoreError> {
     if error.is_none() && valid_len < file_len && file_len - valid_len < EVENT_RECORD_BYTES as u64 {
         // A short active tail is normal. Closed-file callers turn it into an error.
     }
-    Ok(EventScan { first_seq, valid_len, records, next_seq: first_seq + records, error })
+    Ok(EventScan {
+        first_seq,
+        valid_len,
+        records,
+        next_seq: first_seq + records,
+        error,
+    })
 }
 
 pub fn recover_event_file(path: &Path, closed: bool) -> Result<EventScan, StoreError> {
-    let file = OpenOptions::new().read(true).write(true).open(path).map_err(|e| StoreError::io_at(path, e))?;
+    recover_event_file_with_metadata(path, closed, None)
+}
+
+pub fn recover_event_file_with_metadata(
+    path: &Path,
+    closed: bool,
+    expected: Option<(u64, u64)>,
+) -> Result<EventScan, StoreError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| StoreError::io_at(path, e))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| StoreError::io_at(path, e))?
+        .len();
+    if closed && let Some((_, expected_size)) = expected {
+        if file_len != expected_size {
+            return Err(StoreError::integrity(format!(
+                "closed event file size mismatch: {}",
+                path.display()
+            )));
+        }
+        let first_seq = read_header(&file, path)?;
+        if file_len < FILE_HEADER_BYTES as u64
+            || (file_len - FILE_HEADER_BYTES as u64) % EVENT_RECORD_BYTES as u64 != 0
+        {
+            return Err(StoreError::integrity(
+                "closed event file has a partial record",
+            ));
+        }
+        let records = (file_len - FILE_HEADER_BYTES as u64) / EVENT_RECORD_BYTES as u64;
+        return Ok(EventScan {
+            first_seq,
+            valid_len: file_len,
+            records,
+            next_seq: first_seq + records,
+            error: None,
+        });
+    }
     let scan = scan_events_file(&file, path)?;
-    let file_len = file.metadata().map_err(|e| StoreError::io_at(path, e))?.len();
     if closed && (scan.error.is_some() || scan.valid_len != file_len) {
-        return Err(scan.error.unwrap_or_else(|| StoreError::integrity(format!("short closed event file {}", path.display()))));
+        return Err(scan.error.unwrap_or_else(|| {
+            StoreError::integrity(format!("short closed event file {}", path.display()))
+        }));
     }
     if !closed {
-        file.set_len(scan.valid_len).map_err(|e| StoreError::io_at(path, e))?;
+        file.set_len(scan.valid_len)
+            .map_err(|e| StoreError::io_at(path, e))?;
         file.sync_data().map_err(|e| StoreError::io_at(path, e))?;
     }
     Ok(scan)
@@ -220,19 +280,39 @@ impl EventWriter {
         Self::create_with_roll(dir, first_seq, Self::DEFAULT_ROLL_BYTES)
     }
 
-    pub fn create_with_roll(dir: &Path, first_seq: u64, roll_bytes: u64) -> Result<Self, StoreError> {
+    pub fn create_with_roll(
+        dir: &Path,
+        first_seq: u64,
+        roll_bytes: u64,
+    ) -> Result<Self, StoreError> {
         fs::create_dir_all(dir).map_err(|e| StoreError::io_at(dir, e))?;
         let path = dir.join(format!("e-{first_seq:016x}.kev"));
-        let mut file = OpenOptions::new().create_new(true).read(true).write(true).open(&path)
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
             .map_err(|e| StoreError::io_at(&path, e))?;
         write_header(&mut file, first_seq)?;
         file.sync_data().map_err(|e| StoreError::io_at(&path, e))?;
-        Ok(Self { dir: dir.into(), path, file, first_seq, next_seq: first_seq, len: 16, roll_bytes })
+        Ok(Self {
+            dir: dir.into(),
+            path,
+            file,
+            first_seq,
+            next_seq: first_seq,
+            len: 16,
+            roll_bytes,
+        })
     }
 
     pub fn open(path: &Path, roll_bytes: u64) -> Result<Self, StoreError> {
         let scan = recover_event_file(path, false)?;
-        let file = OpenOptions::new().read(true).append(true).open(path).map_err(|e| StoreError::io_at(path, e))?;
+        let file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| StoreError::io_at(path, e))?;
         Ok(Self {
             dir: path.parent().unwrap_or_else(|| Path::new(".")).into(),
             path: path.into(),
@@ -261,7 +341,9 @@ impl EventWriter {
     }
 
     pub fn roll(&mut self, first_seq: u64) -> Result<EventMeta, StoreError> {
-        self.file.sync_data().map_err(|e| StoreError::io_at(&self.path, e))?;
+        self.file
+            .sync_data()
+            .map_err(|e| StoreError::io_at(&self.path, e))?;
         let old = self.meta(true)?;
         let new = Self::create_with_roll(&self.dir, first_seq, self.roll_bytes)?;
         *self = new;
@@ -271,29 +353,45 @@ impl EventWriter {
     pub fn append_group(&mut self, events: &[Event], sync: bool) -> Result<(), StoreError> {
         if events.is_empty() {
             if sync {
-                self.file.sync_data().map_err(|e| StoreError::io_at(&self.path, e))?;
+                self.file
+                    .sync_data()
+                    .map_err(|e| StoreError::io_at(&self.path, e))?;
             }
             return Ok(());
         }
         if events[0].seq != self.next_seq {
-            return Err(StoreError::invalid(format!("expected event seq {}, got {}", self.next_seq, events[0].seq)));
+            return Err(StoreError::invalid(format!(
+                "expected event seq {}, got {}",
+                self.next_seq, events[0].seq
+            )));
         }
-        let bytes_len = events.len().checked_mul(EVENT_RECORD_BYTES)
-            .ok_or_else(|| StoreError::invalid("event group length overflow"))? as u64;
+        let bytes_len = events
+            .len()
+            .checked_mul(EVENT_RECORD_BYTES)
+            .ok_or_else(|| StoreError::invalid("event group length overflow"))?
+            as u64;
         if self.len > FILE_HEADER_BYTES as u64 && self.len + bytes_len > self.roll_bytes {
             self.roll(self.next_seq)?;
         }
         let mut bytes = Vec::with_capacity(events.len() * EVENT_RECORD_BYTES);
         for (index, event) in events.iter().enumerate() {
             if event.seq != self.next_seq + index as u64 {
-                return Err(StoreError::invalid("event group sequences are not contiguous"));
+                return Err(StoreError::invalid(
+                    "event group sequences are not contiguous",
+                ));
             }
             bytes.extend_from_slice(&event.encode());
         }
-        self.file.write_all(&bytes).map_err(|e| StoreError::io_at(&self.path, e))?;
-        self.file.flush().map_err(|e| StoreError::io_at(&self.path, e))?;
+        self.file
+            .write_all(&bytes)
+            .map_err(|e| StoreError::io_at(&self.path, e))?;
+        self.file
+            .flush()
+            .map_err(|e| StoreError::io_at(&self.path, e))?;
         if sync {
-            self.file.sync_data().map_err(|e| StoreError::io_at(&self.path, e))?;
+            self.file
+                .sync_data()
+                .map_err(|e| StoreError::io_at(&self.path, e))?;
         }
         self.len += bytes_len;
         self.next_seq += events.len() as u64;
@@ -305,7 +403,11 @@ impl EventWriter {
             first_seq: self.first_seq,
             size: self.len,
             closed,
-            sha256: if closed { Some(file_sha256(&self.path)?) } else { None },
+            sha256: if closed {
+                Some(file_sha256(&self.path)?)
+            } else {
+                None
+            },
         })
     }
 }

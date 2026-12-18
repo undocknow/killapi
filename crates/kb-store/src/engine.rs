@@ -5,7 +5,7 @@ use kb_core::store::{
     Event, EventMeta, EventWriter, FILE_HEADER_BYTES, FormatInfo, FormatOrigin, FormatRegistry,
     JournalMeta, JournalRecord, JournalWriter, MAX_BODY_BYTES, Manifest, PackBuild, PackBuilder,
     PackHandle, PackMeta, Reader, ReaderOpts, Record, StoreError, StorePaths, decode_append_frame,
-    now, parse_fmt_key, recover_event_file, scan_journal,
+    now, parse_fmt_key, recover_event_file_with_metadata, scan_journal,
 };
 use rayon::prelude::*;
 use rustix::fs::{FlockOperation, flock};
@@ -243,7 +243,11 @@ impl Store {
         let mut expected_event_seq = None;
         for (index, (first_seq, path)) in event_files.iter().enumerate() {
             let closed = index + 1 != event_files.len();
-            let scan = recover_event_file(path, closed)
+            let expected = old_event_meta
+                .get(first_seq)
+                .filter(|meta| meta.closed)
+                .map(|meta| (meta.first_seq, meta.size));
+            let scan = recover_event_file_with_metadata(path, closed, expected)
                 .map_err(|error| closed_file_error(path, closed, error))?;
             if scan.first_seq != *first_seq
                 || expected_event_seq.is_some_and(|expected| expected != scan.first_seq)

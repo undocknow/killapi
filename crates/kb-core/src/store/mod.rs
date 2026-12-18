@@ -7,7 +7,10 @@ mod pack;
 mod reader;
 mod view;
 
-pub use event::{Event, EventKind, EventScan, EventWriter, recover_event_file, scan_events};
+pub use event::{
+    Event, EventKind, EventScan, EventWriter, recover_event_file, recover_event_file_with_metadata,
+    scan_events,
+};
 pub use format::{
     FormatInfo, FormatOrigin, FormatRegistry, decode_append_frame, encode_append_frame,
     parse_fmt_key,
