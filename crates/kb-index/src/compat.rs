@@ -2,14 +2,28 @@ use crate::{
     etl::Etl,
     search::{SearchOrder, SearchParams, execute},
 };
+use futures_util::{StreamExt, TryStreamExt};
 use kb_core::{
     compat::{CompatBuilder, CompatRecord},
     http::ApiError,
     store::{StoreError, StoreView},
     summary::KillmailSummary,
 };
-use futures_util::{StreamExt, TryStreamExt};
 use std::sync::Arc;
+
+async fn execute_search(
+    etl: &Etl,
+    params: &SearchParams,
+) -> Result<crate::search::SearchResponse, ApiError> {
+    let searcher = etl.reader.searcher();
+    let days = etl.day_snapshot();
+    let fields = etl.fields;
+    let params = params.clone();
+    tokio::task::spawn_blocking(move || execute(&searcher, &fields, &days, &params))
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?
+        .map_err(|error| ApiError::internal(error.to_string()))
+}
 
 async fn load_records(
     store: &Arc<dyn StoreView>,
@@ -33,12 +47,10 @@ async fn load_records(
             let format = formats.get(&record.fmt).cloned().flatten();
             let builder = builder.clone();
             async move {
-                tokio::task::spawn_blocking(move || {
-                    builder.build_with_format_cache(record, format)
-                })
-                .await
-                .map_err(|error| ApiError::internal(error.to_string()))?
-                .map_err(store_error)
+                tokio::task::spawn_blocking(move || builder.build_with_format_cache(record, format))
+                    .await
+                    .map_err(|error| ApiError::internal(error.to_string()))?
+                    .map_err(store_error)
             }
         })
     }))
@@ -63,12 +75,8 @@ pub(crate) async fn scan(
     let mut output = Vec::new();
     params.limit = take.map_or(200, |take| take.max(1).min(200));
     loop {
-        let response = {
-            let searcher = etl.reader.searcher();
-            let days = etl.day_index.read().expect("day index lock");
-            execute(&searcher, &etl.fields, &days, &params)
-                .map_err(|error| ApiError::internal(error.to_string()))?
-        };
+        let response = execute_search(etl, &params).await?;
+
         let next = response.next;
         for record in load_records(store, builder, response.items).await? {
             if predicate(&record) {
@@ -97,12 +105,8 @@ pub(crate) async fn count(
     let mut count = 0;
     params.limit = 200;
     loop {
-        let response = {
-            let searcher = etl.reader.searcher();
-            let days = etl.day_index.read().expect("day index lock");
-            execute(&searcher, &etl.fields, &days, &params)
-                .map_err(|error| ApiError::internal(error.to_string()))?
-        };
+        let response = execute_search(etl, &params).await?;
+
         let next = response.next;
         for record in load_records(store, builder, response.items).await? {
             if predicate(&record) {

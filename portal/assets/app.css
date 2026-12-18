@@ -151,6 +151,8 @@ h3 { letter-spacing: -.035em; }
 .graphql-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .8rem; }
 .graphql-meta { display: flex; justify-content: space-between; gap: .75rem; margin-bottom: .8rem; color: var(--muted); font-family: var(--mono); font-size: .7rem; }
 .graphql-response { min-height: 20rem; max-height: 42rem; overflow: auto; }
+.graphiql-container { height: 680px; min-height: 520px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); }
+.graphiql-container .graphiql { height: 100%; }
 
 .demo-grid { display: grid; grid-template-columns: minmax(280px, .8fr) minmax(0, 1.2fr); gap: 1rem; }
 .request-panel, .response-panel { padding: 1.25rem; border: 1px solid var(--line); background: var(--surface); }

@@ -9,6 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/vendor/graphiql/graphiql.min.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -150,33 +151,10 @@
     <section class="graphql-section" id="graphql" aria-labelledby="graphql-title">
       <div class="section-heading">
         <p class="eyebrow">QUERY CONSOLE</p>
-        <h2 id="graphql-title">GraphQL debugger</h2>
-        <p>Run read-only queries against the same instance. Edit variables as JSON and inspect the response without leaving the browser.</p>
+        <h2 id="graphql-title">GraphQL IDE</h2>
+        <p>Apollo GraphiQL with schema documentation, autocomplete, variables, history, and subscriptions over SSE.</p>
       </div>
-      <div class="graphql-grid">
-        <form class="graphql-panel" id="graphql-form">
-          <label class="field-label" for="graphql-query">Query
-            <textarea class="text-input code-input graphql-editor" id="graphql-query" rows="12" spellcheck="false">query Killmails($first: Int!) {
-  killmails(first: $first) {
-    items { id hash time }
-    next
-  }
-}</textarea>
-          </label>
-          <label class="field-label" for="graphql-variables">Variables <span class="optional">(JSON object)</span>
-            <textarea class="text-input code-input" id="graphql-variables" rows="4" spellcheck="false">{"first":10}</textarea>
-          </label>
-          <div class="graphql-actions">
-            <button class="button button-primary" id="graphql-run" type="submit">Run query</button>
-            <button class="button button-secondary" id="graphql-reset" type="button">Reset</button>
-            <button class="button button-quiet" id="graphql-copy" type="button">Copy query</button>
-          </div>
-        </form>
-        <div class="graphql-panel">
-          <div class="graphql-meta"><span id="graphql-status">No query sent</span><span id="graphql-time"></span></div>
-          <pre class="code-block graphql-response" id="graphql-response">Run a query to inspect its data and errors.</pre>
-        </div>
-      </div>
+      <div id="graphiql" class="graphiql-container" aria-label="Apollo GraphiQL"></div>
     </section>
 
     <section class="stream-section" id="stream" aria-labelledby="stream-title">
@@ -211,7 +189,12 @@
 
   <footer class="footer"><span>killapi / API portal</span><span>Static assets · No build step · No tracking</span></footer>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/vendor/graphiql/react.production.min.js"></script>
+  <script src="/vendor/graphiql/react-dom.production.min.js"></script>
+  <script src="/vendor/graphiql/graphiql.min.js"></script>
   <script src="/assets/docs.js"></script>
   <script src="/assets/app.js"></script>
+  <script src="/assets/graphql.js"></script>
+
 </body>
 </html>

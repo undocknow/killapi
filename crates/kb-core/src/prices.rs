@@ -99,6 +99,36 @@ impl PriceHistory {
         Ok(())
     }
 
+    pub async fn download_market_prices(
+        &self,
+        client: &reqwest::Client,
+        base_url: &str,
+        timestamp: u32,
+    ) -> Result<usize, PriceError> {
+        #[derive(serde::Deserialize)]
+        struct MarketPrice {
+            type_id: u64,
+            average_price: Option<f64>,
+        }
+        let url = format!("{}/markets/prices/", base_url.trim_end_matches('/'));
+        let response = client.get(url).send().await?.error_for_status()?;
+        let current = response.json::<Vec<MarketPrice>>().await?;
+        if current.is_empty() {
+            return Err(PriceError::Invalid("empty market price response".into()));
+        }
+        let date = pricing_date(timestamp);
+        let mut prices = self.load_day(&date)?.unwrap_or_default();
+        for item in current {
+            if let Some(price) = item.average_price {
+                if price.is_finite() && price > 0.0 {
+                    prices.insert(item.type_id, price);
+                }
+            }
+        }
+        self.write_day(&date, &prices)?;
+        Ok(prices.len())
+    }
+
     pub async fn download_day(
         &self,
         client: &reqwest::Client,

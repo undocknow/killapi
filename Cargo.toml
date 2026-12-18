@@ -28,6 +28,7 @@ clap = { version = "4", features = ["derive", "env"] }
 clickhouse = "0.15"
 crc32c = "0.6"
 flume = "0.11"
+flatbuffers = "25.12.19"
 futures-util = "0.3"
 hex = "0.4"
 hmac = "0.12"

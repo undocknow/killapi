@@ -8,17 +8,22 @@ use axum::{
     Router,
     body::Body,
     extract::State,
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::Response,
     routing::get,
 };
+use bytes::Bytes;
+use futures_util::{StreamExt, stream};
 use kb_core::http::{
     ApiError, CacheControl, metrics_recorder, open_cors, serve_all, serve_metrics, shutdown_signal,
 };
 use kb_core::store::{LocalStore, ReaderOpts, RemoteStore, StoreError, StoreView};
 use moka::sync::Cache;
 use serde_json::Value as JsonValue;
-use std::{collections::BTreeMap, hash::Hash, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap, convert::Infallible, hash::Hash, path::PathBuf, sync::Arc,
+    time::Duration,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 struct CacheKey {
@@ -111,6 +116,12 @@ pub fn router(schema: GraphqlSchema, cache_ttl_secs: u64) -> Router {
             "/graphql",
             get(graphql).post(graphql).options(cors_preflight),
         )
+        .route(
+            "/graphql/stream",
+            get(graphql_stream)
+                .post(graphql_stream)
+                .options(cors_preflight),
+        )
         .route_layer(open_cors());
     public
         .fallback(|| async {
@@ -136,15 +147,58 @@ async fn cors_preflight() -> StatusCode {
     StatusCode::OK
 }
 
-async fn graphql(
+async fn graphql_stream(
     State(state): State<AppState>,
-    method: Method,
     request: Result<GraphQLRequest, GraphQLRejection>,
 ) -> Result<Response, ApiError> {
     let request = request.map_err(|error| {
         ApiError::bad_request(error.0.to_string()).with_cache_control(CacheControl::no_store())
     })?;
-    let mut request = request.into_inner();
+    Ok(stream_response(state, request.into_inner()))
+}
+
+fn stream_response(state: AppState, request: Request) -> Response {
+    let stream = state.schema.execute_stream(request).map(|response| {
+        let payload = serde_json::to_string(&response)
+            .unwrap_or_else(|error| format!("{{\"errors\":[{{\"message\":\"{error}\"}}]}}"));
+        Ok::<Bytes, Infallible>(Bytes::from(format!("event: next\ndata: {payload}\n\n")))
+    });
+    let stream = stream.chain(stream::once(async {
+        Ok(Bytes::from_static(b"event: complete\ndata: {}\n\n"))
+    }));
+    let mut response = Response::new(Body::from_stream(stream));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        CacheControl::no_store().header_value(),
+    );
+    response
+        .headers_mut()
+        .insert("x-accel-buffering", HeaderValue::from_static("no"));
+    response
+}
+
+async fn graphql(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+    request: Result<GraphQLRequest, GraphQLRejection>,
+) -> Result<Response, ApiError> {
+    let request = request.map_err(|error| {
+        ApiError::bad_request(error.0.to_string()).with_cache_control(CacheControl::no_store())
+    })?;
+    let request = request.into_inner();
+    if headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("text/event-stream"))
+    {
+        return Ok(stream_response(state, request));
+    }
+    let mut request = request;
     let key = CacheKey::new(&mut request);
     let cached = state.cache.get(&key);
     let (value, errors) = if let Some(value) = cached {
@@ -152,7 +206,17 @@ async fn graphql(
         ((*value).clone(), false)
     } else {
         metrics::counter!("kb_graphql_queries_total").increment(1);
-        let response = state.schema.execute(request).await;
+        let response =
+            tokio::time::timeout(Duration::from_millis(250), state.schema.execute(request))
+                .await
+                .map_err(|_| {
+                    ApiError::new(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "deadline_exceeded",
+                        "GraphQL query exceeded the 250 ms deadline",
+                    )
+                    .with_cache_control(CacheControl::no_store())
+                })?;
         let errors = !response.errors.is_empty();
         if errors {
             metrics::counter!("kb_graphql_query_errors_total").increment(1);

@@ -4,7 +4,7 @@
 
 ### Price history
 
-`kb-index` refreshes `https://zkillboard.com/api/prices/date/{YYYY-MM-DD}/` once per hour and writes `data_dir/prices/{YYYY-MM-DD}.json`. Set `KB_PRICE_SOURCE` to use a compatible mirror. The file is shared by the index, ingest, and stream builders. Backfill completed dates with `kb-index prices --from YYYY-MM-DD --to YYYY-MM-DD`; the command writes only completed-date snapshots and does not call ESI. The directory must be writable by the `killapi` user and included in the index service's `ReadWritePaths`.
+`kb-index` refreshes ESI `/markets/prices/` once per hour and writes `data_dir/prices/{YYYY-MM-DD}.json`. Set `KB_MARKET_PRICE_SOURCE` to use an ESI-compatible mirror. zKillboard daily snapshots are used only for historical backfill: `kb-index prices --from YYYY-MM-DD --to YYYY-MM-DD` writes the requested snapshots without calling ESI for current prices. The file is shared by the index, ingest, and stream builders. The directory must be writable by the `killapi` user and included in the index service's `ReadWritePaths`.
 
 When anonymous submissions dominate lane 1, `esi.untrusted_share = 0.8` lets them use most of the shared ESI budget while `peer_share = 0.2` remains reserved for authenticated peers. This changes the sub-budget allocation, not the total ESI token limit.
 
@@ -153,7 +153,7 @@ For more than 50,000 connections, run additional `kb-stream` instances with dist
 
 - `kb-store` seals journals internally; no separate seal timer is required. Pack builds use zstd level 3 and 64 MiB journal batches so sustained backfills do not spend most of their time in level-19 compression. The production block cache is 128 MiB; keep the 600 MiB store memory cap in mind when increasing it.
 - `kb-admin-schema-watch.timer` runs daily and records the ESI schema hash. Review a changed report before changing `esi.compat_date`; every record retains its effective compatibility date.
-- `kb-admin-dims.timer` runs weekly, downloads the SDE conditionally, and then runs `kb-olap dims load`. Geography and ship-group dimensions are as of the SDE at load time.
+- `kb-admin-dims.timer` runs weekly, reads the official `https://sde.evetech.net/tranquility/latest/` release metadata and FlatBuffers tables conditionally, and then runs `kb-olap dims load`. Geography and ship-group dimensions are as of the SDE at load time; universe item/map APIs are not used for these dimensions.
 - `kb-cloudflare-ips.timer` runs daily, atomically updates the trusted ranges, validates nginx, and reloads it.
 
 After a unit or configuration change, run `systemd-analyze verify /etc/systemd/system/kb-*.service /etc/systemd/system/kb-*.timer`, `nginx -t`, and `systemctl daemon-reload`. Do not start a second store process against the same directory: its exclusive `LOCK` is intentional.

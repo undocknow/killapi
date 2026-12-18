@@ -22,10 +22,11 @@ window.KILLAPI_DOCS = {
       auth: "None", response: "Plain text hash", params: [["id", "Numeric killmail ID."]]
     },
     {
-      id: "native-batch", method: "POST", path: "/v1/killmails/batch", title: "Batch killmails",
-      description: "Fetch up to 500 raw records in NDJSON order. Missing records are omitted.",
+      id: "native-batch", method: "GET", path: "/v1/killmails/batch?ids=1001,1002", title: "Batch killmails",
+      description: "Fetch up to 500 raw records in NDJSON order. GET supports comma-separated or repeated ids; POST remains compatible.",
       auth: "None", response: "NDJSON", body: '{"ids":[1001,1002]}',
-      params: [["ids", "Array of up to 500 numeric IDs."]]
+      params: [["ids", "Up to 500 numeric IDs, comma-separated or repeated."]]
+
     },
     {
       id: "native-search", method: "GET", path: "/v1/search/killmails?character=42&limit=50", title: "Search killmails",
@@ -69,8 +70,8 @@ window.KILLAPI_DOCS = {
     },
     {
       id: "native-graphql", method: "POST", path: "/graphql", title: "GraphQL analytics",
-      description: "Query killmails and OLAP aggregates with depth, complexity, and page limits.",
-      auth: "None", response: "GraphQL JSON", body: '{"query":"{ killmails(first: 10) { items { id hash time } next } }"}'
+      description: "Query killmails and OLAP aggregates with introspection. Subscriptions use text/event-stream on the same endpoint, with next/complete events.",
+      auth: "None", response: "GraphQL JSON or text/event-stream", body: '{"query":"{ killmails(first: 10) { items { id hash time } next } }"}'
     },
     {
       id: "native-auth", method: "GET", path: "/auth/login?kind=killmails", title: "EVE SSO login",

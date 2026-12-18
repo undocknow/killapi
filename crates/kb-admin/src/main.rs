@@ -131,10 +131,7 @@ pub enum DimsCommand {
     Fetch {
         #[arg(long)]
         out: PathBuf,
-        #[arg(
-            long,
-            default_value = "https://developers.eveonline.com/static-data/eve-online-static-data-latest-jsonl.zip"
-        )]
+        #[arg(long, default_value = "https://sde.evetech.net/tranquility/latest/")]
         url: String,
     },
 }
@@ -356,16 +353,19 @@ async fn run(cli: Cli) -> anyhow::Result<u8> {
                 heartbeat_timeout_secs,
                 start_file,
             } => {
-                print_json(&bench::run_sse(bench::SseOptions {
-                    url,
-                    conns,
-                    events,
-                    pid,
-                    rss_mb,
-                    max_event_latency_ms,
-                    heartbeat_timeout_secs,
-                    start_file,
-                }).await?)?;
+                print_json(
+                    &bench::run_sse(bench::SseOptions {
+                        url,
+                        conns,
+                        events,
+                        pid,
+                        rss_mb,
+                        max_event_latency_ms,
+                        heartbeat_timeout_secs,
+                        start_file,
+                    })
+                    .await?,
+                )?;
                 Ok(0)
             }
         },
@@ -442,7 +442,12 @@ mod tests {
         assert!(Cli::try_parse_from(["kb-admin", "dims", "fetch", "--out", "sde"]).is_ok());
         assert!(Cli::try_parse_from(["kb-admin", "schema-watch"]).is_ok());
         assert!(Cli::try_parse_from(["kb-admin", "bench", "lookup", "--n", "10"]).is_ok());
-        assert!(Cli::try_parse_from(["kb-admin", "bench", "sse", "--conns", "20", "--events", "50"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "kb-admin", "bench", "sse", "--conns", "20", "--events", "50"
+            ])
+            .is_ok()
+        );
         assert!(
             Cli::try_parse_from([
                 "kb-admin",

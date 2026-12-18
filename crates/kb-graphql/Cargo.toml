@@ -11,8 +11,11 @@ workspace = true
 anyhow.workspace = true
 async-graphql.workspace = true
 async-graphql-axum.workspace = true
+async-stream.workspace = true
+futures-util.workspace = true
 async-trait.workspace = true
 axum.workspace = true
+bytes.workspace = true
 clap.workspace = true
 clickhouse = { workspace = true, features = ["test-util"] }
 kb-core.workspace = true

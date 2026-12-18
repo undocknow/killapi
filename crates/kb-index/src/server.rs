@@ -18,7 +18,7 @@ use kb_core::{
         ApiError, CacheControl, metrics_recorder, open_cors, serve_all, serve_metrics,
         shutdown_signal,
     },
-    prices::{PriceHistory, latest_completed_date},
+    prices::PriceHistory,
     store::StoreView,
 };
 use std::{
@@ -86,6 +86,10 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
                 "method not allowed",
             )
         })
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_millis(250),
+        ))
         .layer(open_cors())
         .with_state(AppState {
             etl,
@@ -115,9 +119,13 @@ async fn run_search(
     let params = SearchParams::from_raw(raw, path, state.max_limit)
         .map_err(|error| ApiError::bad_request(error.message))?;
     let searcher = state.etl.reader.searcher();
-    let days = state.etl.day_index.read().expect("day index lock");
-    let response = execute(&searcher, &state.etl.fields, &days, &params)
+    let days = state.etl.day_snapshot();
+    let fields = state.etl.fields;
+    let response = tokio::task::spawn_blocking(move || execute(&searcher, &fields, &days, &params))
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?
         .map_err(|error| ApiError::internal(error.to_string()))?;
+
     Ok(json_response(response, CacheControl::public(15)))
 }
 
@@ -204,8 +212,8 @@ async fn region(
 }
 
 fn spawn_price_refresh(history: PriceHistory) -> tokio::task::JoinHandle<()> {
-    let base_url =
-        std::env::var("KB_PRICE_SOURCE").unwrap_or_else(|_| "https://zkillboard.com".to_owned());
+    let base_url = std::env::var("KB_MARKET_PRICE_SOURCE")
+        .unwrap_or_else(|_| "https://esi.evetech.net/latest".to_owned());
     tokio::spawn(async move {
         let client = match reqwest::Client::builder()
             .user_agent("killapi/0.0.0")
@@ -225,10 +233,12 @@ fn spawn_price_refresh(history: PriceHistory) -> tokio::task::JoinHandle<()> {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as u32;
-            let date = latest_completed_date(now);
-            match history.download_day(&client, &base_url, &date).await {
-                Ok(count) => tracing::info!(%date, count, "refreshed daily price history"),
-                Err(error) => tracing::warn!(%date, %error, "daily price history refresh failed"),
+            match history
+                .download_market_prices(&client, &base_url, now)
+                .await
+            {
+                Ok(count) => tracing::info!(count, "refreshed live ESI market prices"),
+                Err(error) => tracing::warn!(%error, "live ESI market price refresh failed"),
             }
         }
     })

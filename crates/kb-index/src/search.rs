@@ -107,15 +107,24 @@ impl Default for SearchParams {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct RawSearchParams {
+    #[serde(alias = "character_id")]
     pub character: Option<String>,
+    #[serde(alias = "corporation_id")]
     pub corporation: Option<String>,
+    #[serde(alias = "alliance_id")]
     pub alliance: Option<String>,
+    #[serde(alias = "faction_id")]
     pub faction: Option<String>,
+    #[serde(alias = "ship_type_id")]
     pub ship_type: Option<String>,
     pub weapon_type: Option<String>,
+    #[serde(alias = "ship_group_id")]
     pub ship_group: Option<String>,
+    #[serde(alias = "system_id")]
     pub system: Option<String>,
+    #[serde(alias = "constellation_id")]
     pub constellation: Option<String>,
+    #[serde(alias = "region_id")]
     pub region: Option<String>,
     pub war: Option<String>,
     pub role: Option<String>,
@@ -555,11 +564,13 @@ impl SortedSegmentCollector {
         if doc < self.start || doc >= self.end {
             return;
         }
-        let timestamp = self.time.first(doc).unwrap_or(0) as u32;
-        if self.from.is_some_and(|from| timestamp < from)
-            || self.to.is_some_and(|to| timestamp >= to)
-        {
-            return;
+        if self.from.is_some() || self.to.is_some() {
+            let timestamp = self.time.first(doc).unwrap_or(0) as u32;
+            if self.from.is_some_and(|from| timestamp < from)
+                || self.to.is_some_and(|to| timestamp >= to)
+            {
+                return;
+            }
         }
         let kid = self.kid.first(doc).unwrap_or(0);
         let address = DocAddress::new(self.segment_ord, doc);

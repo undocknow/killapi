@@ -264,15 +264,25 @@ struct ListQuery {
     before: Option<String>,
     #[serde(rename = "victimFactions")]
     victim_factions: Option<String>,
+    #[serde(alias = "character_id")]
     character: Option<String>,
+    #[serde(alias = "corporation_id")]
     corporation: Option<String>,
+    #[serde(alias = "alliance_id")]
     alliance: Option<String>,
+    #[serde(alias = "faction_id")]
     faction: Option<String>,
+    #[serde(alias = "ship_type_id")]
     ship_type: Option<String>,
+    #[serde(alias = "ship_group_id")]
     ship_group: Option<String>,
+    #[serde(alias = "system_id")]
     system: Option<String>,
+    #[serde(alias = "constellation_id")]
     constellation: Option<String>,
+    #[serde(alias = "region_id")]
     region: Option<String>,
+
     item_type: Option<String>,
 }
 

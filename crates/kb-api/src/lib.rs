@@ -5,10 +5,10 @@ mod dump;
 pub use config::Config;
 
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use base64::Engine as _;
 use kb_core::http::{
@@ -112,7 +112,7 @@ fn router_with_dump_state(
         )
         .route_layer(open_cors());
     Router::new()
-        .route("/v1/killmails/batch", post(batch))
+        .route("/v1/killmails/batch", get(batch_get).post(batch))
         .merge(public_gets)
         .fallback(|| async { ApiError::not_found("route not found") })
         .method_not_allowed_fallback(|| async {
@@ -122,6 +122,10 @@ fn router_with_dump_state(
                 "method not allowed",
             )
         })
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            std::time::Duration::from_millis(300),
+        ))
         .layer(open_cors())
         .with_state(AppState {
             store,
@@ -291,22 +295,46 @@ struct BatchRequest {
     ids: Vec<KillId>,
 }
 
+async fn batch_get(
+    State(state): State<AppState>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, ApiError> {
+    let mut ids = Vec::new();
+    for (key, values) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        if key != "ids" {
+            continue;
+        }
+        for value in values.split(',') {
+            let value = value.trim();
+            if !value.is_empty() {
+                ids.push(parse_id(value)?);
+            }
+        }
+    }
+    batch_records(state, ids).await
+}
+
+
 async fn batch(
     State(state): State<AppState>,
     payload: Result<Json<BatchRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Response, ApiError> {
-    let Json(mut request) = payload.map_err(json_rejection)?;
-    if request.ids.len() > state.max_batch_ids {
+    let Json(request) = payload.map_err(json_rejection)?;
+    batch_records(state, request.ids).await
+}
+
+async fn batch_records(state: AppState, mut ids: Vec<KillId>) -> Result<Response, ApiError> {
+    if ids.len() > state.max_batch_ids {
         return Err(ApiError::bad_request(format!(
             "at most {} ids are allowed",
             state.max_batch_ids
         )));
     }
-    request.ids.sort_unstable();
-    request.ids.dedup();
+    ids.sort_unstable();
+    ids.dedup();
 
     let mut output = Vec::new();
-    for id in request.ids {
+    for id in ids {
         let Some(record) = state.store.get(id.0).await.map_err(api_store_error)? else {
             continue;
         };

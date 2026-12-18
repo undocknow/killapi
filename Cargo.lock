@@ -2496,6 +2496,7 @@ dependencies = [
  "bytes",
  "bzip2",
  "clap",
+ "flatbuffers",
  "futures-util",
  "hex",
  "httpdate",
@@ -2545,6 +2546,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -2670,10 +2672,13 @@ dependencies = [
  "anyhow",
  "async-graphql",
  "async-graphql-axum",
+ "async-stream",
  "async-trait",
  "axum",
+ "bytes",
  "clap",
  "clickhouse",
+ "futures-util",
  "http-body-util",
  "kb-core",
  "kb-testkit",

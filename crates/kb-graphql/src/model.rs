@@ -2,18 +2,18 @@ use crate::compiler::{
     CompiledQuery, compile_killmail, compile_killmails, compile_stats, compile_status, compile_top,
 };
 use async_graphql::{
-    EmptyMutation, EmptySubscription, Enum, Error, InputObject, InputValueError, InputValueResult,
-    Number, Object, Result, Scalar, ScalarType, Schema, SimpleObject, Value,
+    EmptyMutation, Enum, Error, InputObject, InputValueError, InputValueResult, Number, Object,
+    Result, Scalar, ScalarType, Schema, SimpleObject, Subscription, Value,
 };
 use clickhouse::Client;
-use kb_core::store::{Record, StoreView};
+use kb_core::store::{EventKind, Record, StoreView};
 use kb_core::time::{parse_esi_time, rfc3339};
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use tokio::sync::OnceCell;
 
-pub type GraphqlSchema = Schema<QueryRoot, EmptyMutation, EmptySubscription>;
+pub type GraphqlSchema = Schema<QueryRoot, EmptyMutation, SubscriptionRoot>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DateTime(pub u32);
@@ -230,6 +230,87 @@ pub struct Killmail {
     pub row: KillRow,
     store: Arc<dyn StoreView>,
     record: Arc<OnceCell<Option<Record>>>,
+}
+
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(rename_fields = "camelCase")]
+pub struct SubscriptionKillmail {
+    pub id: i32,
+    pub hash: String,
+    pub time: DateTime,
+    pub system_id: Option<i32>,
+    pub raw: String,
+}
+
+#[derive(Clone, Deserialize)]
+struct RawSubscriptionKillmail {
+    killmail_time: Option<String>,
+    solar_system_id: Option<u32>,
+}
+
+fn subscription_killmail(record: Record) -> Result<SubscriptionKillmail> {
+    let raw: RawSubscriptionKillmail =
+        serde_json::from_slice(&record.body).map_err(|error| Error::new(error.to_string()))?;
+    let time = raw
+        .killmail_time
+        .as_deref()
+        .and_then(parse_esi_time)
+        .unwrap_or(record.ingested_at);
+    Ok(SubscriptionKillmail {
+        id: graph_int(record.id.0, "killmail id")?,
+        hash: record.hash.to_hex(),
+        time: DateTime(time),
+        system_id: raw.solar_system_id.map(|id| id as i32),
+        raw: String::from_utf8(record.body.to_vec())
+            .map_err(|error| Error::new(error.to_string()))?,
+    })
+}
+
+#[derive(Clone)]
+pub struct SubscriptionRoot {
+    store: Arc<dyn StoreView>,
+}
+
+impl SubscriptionRoot {
+    pub fn new(store: Arc<dyn StoreView>) -> Self {
+        Self { store }
+    }
+}
+
+#[Subscription]
+impl SubscriptionRoot {
+    async fn killmail(
+        &self,
+        after: Option<Long>,
+    ) -> Result<impl futures_util::Stream<Item = Result<SubscriptionKillmail>>> {
+        let store = self.store.clone();
+        let mut cursor = after.map_or(0, |value| value.0);
+        Ok(async_stream::stream! {
+            loop {
+                let events = store
+                    .events_after(cursor, 256)
+                    .await
+                    .map_err(|error| Error::new(error.to_string()))?;
+                if events.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+                for event in events {
+                    cursor = event.seq;
+                    if event.kind != EventKind::Record {
+                        continue;
+                    }
+                    if let Some(record) = store
+                        .get(event.id)
+                        .await
+                        .map_err(|error| Error::new(error.to_string()))?
+                    {
+                        yield subscription_killmail(record);
+                    }
+                }
+            }
+        })
+    }
 }
 
 impl Killmail {
@@ -501,11 +582,11 @@ pub fn build_schema(
     max_window_days: u64,
 ) -> GraphqlSchema {
     Schema::build(
-        QueryRoot::new(client, store, max_window_days),
+        QueryRoot::new(client, store.clone(), max_window_days),
         EmptyMutation,
-        EmptySubscription,
+        SubscriptionRoot::new(store),
     )
-    .limit_depth(6)
+    .limit_depth(20)
     .limit_complexity(1_000)
     .extension(AliasLimit)
     .finish()
@@ -630,7 +711,57 @@ fn count_aliases(selection_set: &async_graphql::parser::types::SelectionSet) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::StreamExt;
     use kb_core::store::{Event, FormatInfo, Record, RemoteState, StoreError};
+
+    #[derive(Clone)]
+    struct SubscriptionStore {
+        record: Record,
+    }
+
+    #[async_trait::async_trait]
+    impl StoreView for SubscriptionStore {
+        async fn has(&self, _id: u32) -> std::result::Result<bool, StoreError> {
+            Ok(true)
+        }
+        async fn get(&self, _id: u32) -> std::result::Result<Option<Record>, StoreError> {
+            Ok(Some(self.record.clone()))
+        }
+        async fn events_after(
+            &self,
+            seq: u64,
+            _limit: usize,
+        ) -> std::result::Result<Vec<Event>, StoreError> {
+            Ok(if seq == 0 {
+                vec![Event {
+                    seq: 1,
+                    kind: EventKind::Record,
+                    fmt: 1,
+                    id: 1001,
+                    aux: 0,
+                    hash: self.record.hash,
+                    ingested_at: self.record.ingested_at,
+                }]
+            } else {
+                Vec::new()
+            })
+        }
+        async fn high_seq(&self) -> std::result::Result<u64, StoreError> {
+            Ok(1)
+        }
+        async fn status(&self) -> std::result::Result<RemoteState, StoreError> {
+            Ok(RemoteState::default())
+        }
+        async fn format(&self, _id: u16) -> std::result::Result<Option<FormatInfo>, StoreError> {
+            Ok(None)
+        }
+        async fn iter_pack(&self, _pack_no: u32) -> std::result::Result<Vec<Record>, StoreError> {
+            Ok(Vec::new())
+        }
+        async fn iter_unsealed(&self) -> std::result::Result<Vec<Record>, StoreError> {
+            Ok(Vec::new())
+        }
+    }
 
     struct EmptyStore;
 
@@ -695,6 +826,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subscription_streams_raw_store_records() {
+        let record = Record::new(
+            1001,
+            kb_core::ids::Hash20::from_hex("0123456789abcdef0123456789abcdef01234567").unwrap(),
+            1,
+            serde_json::to_vec(&serde_json::json!({
+                "killmail_id": 1001,
+                "killmail_time": "2024-01-01T00:00:00Z",
+                "solar_system_id": 30000142,
+                "victim": {"ship_type_id": 587, "damage_taken": 1000},
+                "attackers": []
+            }))
+            .unwrap(),
+        );
+        let schema = build_schema(
+            Client::default(),
+            Arc::new(SubscriptionStore { record }),
+            366,
+        );
+        assert!(schema.sdl().contains("type Subscription"));
+        let mut stream = schema
+            .execute_stream("subscription { killmail(after: 0) { id hash time systemId raw } }");
+        let response = stream.next().await.expect("one subscription event");
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = serde_json::to_string(&response.data).unwrap();
+        assert!(data.contains("1001"), "{data}");
+        assert!(data.contains("2024-01-01T00:00:00Z"), "{data}");
+    }
+
+    #[tokio::test]
     async fn schema_exposes_introspection_and_rejects_limits() {
         let schema = test_schema();
         let introspection = schema.execute("{ __schema { queryType { name } } }").await;
@@ -712,8 +873,11 @@ mod tests {
         assert!(!schema.execute(window).await.errors.is_empty());
         let first = "{ killmails(first: 5000) { items { id } next } }";
         assert!(!schema.execute(first).await.errors.is_empty());
+        let nested = "ofType { ".repeat(13);
+        let closing = " }".repeat(13);
         let depth =
-            "{ __schema { types { fields { type { ofType { ofType { ofType { name } } } } } } } }";
+            format!("{{ __schema {{ types {{ fields {{ type {{ {nested}name{closing} }} }} }} }}");
+
         assert!(!schema.execute(depth).await.errors.is_empty());
         let aliases = (0..21)
             .map(|index| format!("a{index}: olapStatus {{ kills }}"))
