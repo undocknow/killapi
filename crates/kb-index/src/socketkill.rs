@@ -24,7 +24,7 @@ use std::{
 };
 
 const PAGE_SIZE: usize = 50;
-const TOP10_LIMIT: usize = 10_000;
+const TOP10_LIMIT: usize = 100_000;
 const HOUR: u32 = 3_600;
 const MONTH: u32 = 30 * 86_400;
 
@@ -379,12 +379,16 @@ struct Aggregate {
     groups: BTreeMap<u64, usize>,
     systems: BTreeMap<u64, usize>,
     regions: BTreeMap<u64, usize>,
+    victim_characters: BTreeMap<u64, usize>,
     victim_corps: BTreeMap<u64, usize>,
     victim_alliances: BTreeMap<u64, usize>,
+    victim_factions: BTreeMap<u64, usize>,
     weapons: BTreeMap<u64, usize>,
+    killer_characters: BTreeMap<u64, usize>,
     killer_ships: BTreeMap<u64, usize>,
     killer_corps: BTreeMap<u64, usize>,
     killer_alliances: BTreeMap<u64, usize>,
+    killer_factions: BTreeMap<u64, usize>,
 }
 
 fn bump<K: Ord>(map: &mut BTreeMap<K, usize>, key: Option<K>) {
@@ -403,9 +407,26 @@ fn ranked(map: BTreeMap<u64, usize>) -> Vec<Value> {
         .collect()
 }
 
-async fn top10(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+#[derive(Default, Deserialize)]
+struct TopQuery {
+    day: Option<String>,
+}
+
+async fn top10(
+    State(state): State<AppState>,
+    Query(query): Query<TopQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let day = query
+        .day
+        .as_deref()
+        .map(|day| {
+            kb_core::time::parse_esi_time(&format!("{day}T00:00:00Z"))
+                .ok_or_else(|| ApiError::bad_request("day must be a UTC YYYY-MM-DD date"))
+        })
+        .transpose()?;
     let params = SearchParams {
-        from: Some(now().saturating_sub(HOUR)),
+        from: Some(day.unwrap_or_else(|| now().saturating_sub(7 * 86_400))),
+        to: day.map(|day| day.saturating_add(86_400)),
         limit: TOP10_LIMIT,
         ..SearchParams::default()
     };
@@ -430,12 +451,16 @@ fn top10_records(records: Vec<CompatRecord>, dims: &kb_core::dims::Dims) -> Valu
         bump(&mut aggregate.groups, Some(u64::from(e.victim.ship_group)));
         bump(&mut aggregate.systems, Some(e.system));
         bump(&mut aggregate.regions, Some(u64::from(e.region)));
+        bump(&mut aggregate.victim_characters, e.victim.character);
         bump(&mut aggregate.victim_corps, e.victim.corporation);
         bump(&mut aggregate.victim_alliances, e.victim.alliance);
+        bump(&mut aggregate.victim_factions, e.victim.faction);
         for attacker in &e.attackers {
+            bump(&mut aggregate.killer_characters, attacker.character);
             bump(&mut aggregate.killer_ships, attacker.ship_type);
             bump(&mut aggregate.killer_corps, attacker.corporation);
             bump(&mut aggregate.killer_alliances, attacker.alliance);
+            bump(&mut aggregate.killer_factions, attacker.faction);
         }
         if let Some(final_blow) = &e.final_blow {
             bump(&mut aggregate.weapons, final_blow.weapon_type);
@@ -464,14 +489,19 @@ fn top10_records(records: Vec<CompatRecord>, dims: &kb_core::dims::Dims) -> Valu
         })
         .collect::<Vec<_>>();
     json!({
-        "window": "1h",
+        "window": "7d",
         "generatedAt": rfc3339_millis(now()),
         "sampleSize": records.len(), "topValue": top_value,
         "ships": ranked(aggregate.ships), "shipGroups": ranked(aggregate.groups),
         "systems": ranked(aggregate.systems), "regions": ranked(aggregate.regions),
+        "victimCharacter": ranked(aggregate.victim_characters),
         "victimCorp": ranked(aggregate.victim_corps), "victimAlliance": ranked(aggregate.victim_alliances),
-        "finalBlowWeapon": ranked(aggregate.weapons), "killerShip": ranked(aggregate.killer_ships),
+        "victimFaction": ranked(aggregate.victim_factions),
+        "finalBlowWeapon": ranked(aggregate.weapons),
+        "killerCharacter": ranked(aggregate.killer_characters),
+        "killerShip": ranked(aggregate.killer_ships),
         "killerCorp": ranked(aggregate.killer_corps), "killerAlliance": ranked(aggregate.killer_alliances),
+        "killerFaction": ranked(aggregate.killer_factions),
     })
 }
 
@@ -864,8 +894,10 @@ mod tests {
         assert_eq!(filters["ships"]["587"]["name"], "Rifter");
         assert_eq!(filters["items"]["120"]["name"], "Laser");
         let (_, top) = response(app.clone(), "/api/top10").await;
+        assert_eq!(top["window"], "7d");
         assert_eq!(top["sampleSize"], 2);
         assert_eq!(top["topValue"].as_array().unwrap().len(), 2);
+        assert_eq!(top["killerCharacter"][0]["count"], 2);
         assert_eq!(top["topValue"][0]["shipName"], "Rifter");
         assert_eq!(top["ships"][0]["count"], 2);
         let (status, detail) = response(app, "/api/kill/1").await;

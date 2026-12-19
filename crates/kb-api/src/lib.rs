@@ -5,7 +5,8 @@ mod dump;
 pub use config::Config;
 
 use axum::body::Body;
-use axum::extract::{Path, RawQuery, State};
+use axum::extract::{Path, RawQuery, Request, State};
+use axum::middleware::{self, Next};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -22,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 const HASH_HEADER: HeaderName = HeaderName::from_static("x-killmail-hash");
 const FORMAT_HEADER: HeaderName = HeaderName::from_static("x-killmail-format");
@@ -126,12 +128,30 @@ fn router_with_dump_state(
             StatusCode::REQUEST_TIMEOUT,
             std::time::Duration::from_millis(300),
         ))
+        .layer(middleware::from_fn(slow_request))
         .layer(open_cors())
         .with_state(AppState {
             store,
             max_batch_ids,
             dump,
         })
+}
+
+async fn slow_request(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let started = Instant::now();
+    let response = next.run(request).await;
+    if response.status() == StatusCode::REQUEST_TIMEOUT {
+        tracing::warn!(
+            target: "kb_api::slow",
+            method = %method,
+            uri = %uri,
+            elapsed_ms = started.elapsed().as_millis(),
+            "slow request returned 408"
+        );
+    }
+    response
 }
 
 async fn cors_preflight() -> StatusCode {

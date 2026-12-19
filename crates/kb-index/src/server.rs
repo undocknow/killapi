@@ -6,8 +6,9 @@ use crate::{
 use axum::{
     Router,
     body::Body,
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::{HeaderValue, StatusCode, header},
+    middleware::{self, Next},
     response::Response,
     routing::{get, options},
 };
@@ -23,7 +24,7 @@ use kb_core::{
 };
 use std::{
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone)]
@@ -90,6 +91,7 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_millis(250),
         ))
+        .layer(middleware::from_fn(slow_request))
         .layer(open_cors())
         .with_state(AppState {
             etl,
@@ -97,6 +99,23 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
             compat,
             max_limit,
         })
+}
+
+async fn slow_request(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let started = Instant::now();
+    let response = next.run(request).await;
+    if response.status() == StatusCode::REQUEST_TIMEOUT {
+        tracing::warn!(
+            target: "kb_index::slow",
+            method = %method,
+            uri = %uri,
+            elapsed_ms = started.elapsed().as_millis(),
+            "slow request returned 408"
+        );
+    }
+    response
 }
 
 async fn cors_preflight() -> StatusCode {
