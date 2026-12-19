@@ -11,7 +11,7 @@ use kb_core::{
 };
 use std::sync::Arc;
 
-async fn execute_search(
+pub(crate) async fn execute_search(
     etl: &Etl,
     params: &SearchParams,
 ) -> Result<crate::search::SearchResponse, ApiError> {
@@ -76,7 +76,6 @@ pub(crate) async fn scan(
     params.limit = take.map_or(200, |take| take.max(1).min(200));
     loop {
         let response = execute_search(etl, &params).await?;
-
         let next = response.next;
         for record in load_records(store, builder, response.items).await? {
             if predicate(&record) {
@@ -106,7 +105,6 @@ pub(crate) async fn count(
     params.limit = 200;
     loop {
         let response = execute_search(etl, &params).await?;
-
         let next = response.next;
         for record in load_records(store, builder, response.items).await? {
             if predicate(&record) {

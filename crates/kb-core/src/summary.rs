@@ -6,11 +6,14 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 /// The schema-independent summary shared by the search and stream APIs.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KillmailSummary {
     pub killmail_id: u64,
     pub killmail_hash: String,
     pub killmail_time: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_value: Option<f64>,
+    pub ship_group: u32,
     pub solar_system_id: u64,
     pub constellation_id: u32,
     pub region_id: u32,
@@ -62,6 +65,8 @@ impl KillmailSummary {
             killmail_id: extracted.id,
             killmail_hash: hash.to_hex(),
             killmail_time: rfc3339(extracted.time),
+            total_value: None,
+            ship_group: extracted.victim.ship_group,
             solar_system_id: extracted.system,
             constellation_id: extracted.constellation,
             region_id: extracted.region,

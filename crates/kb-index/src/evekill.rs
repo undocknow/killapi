@@ -19,6 +19,7 @@ use kb_core::{
     dims::Dims,
     http::ApiError,
     store::EventKind,
+    summary::KillmailSummary,
     time::parse_esi_time,
 };
 use serde::Deserialize;
@@ -284,6 +285,7 @@ struct ListQuery {
     region: Option<String>,
 
     item_type: Option<String>,
+    role: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -337,6 +339,31 @@ struct RecordPage {
     records: Vec<CompatRecord>,
     has_more: bool,
     cursor: Option<u64>,
+}
+
+struct IndexedPage {
+    records: Vec<KillmailSummary>,
+    has_more: bool,
+    cursor: Option<u64>,
+}
+
+async fn indexed_page_records(
+    state: &AppState,
+    mut params: SearchParams,
+    page: Page,
+) -> Result<IndexedPage, ApiError> {
+    params.order = page.order;
+    params.after_id = page.after;
+    params.before_id = page.before;
+    params.limit = page.limit;
+    let response = crate::compat::execute_search(&state.etl, &params).await?;
+    let has_more = response.next.is_some();
+    let cursor = response.items.last().map(|record| record.killmail_id);
+    Ok(IndexedPage {
+        records: response.items,
+        has_more,
+        cursor,
+    })
 }
 
 async fn page_records(
@@ -399,6 +426,49 @@ fn type_name(dims: &Dims, id: Option<u64>) -> Option<&str> {
     id.and_then(u32_id)
         .and_then(|id| dims.type_info(id))
         .map(|info| info.name)
+}
+
+fn summary_from_index(dims: &Dims, summary: &KillmailSummary) -> Value {
+    let time = parse_esi_time(&summary.killmail_time).unwrap_or(0);
+    let ship_type = u32_id(summary.victim.ship_type_id);
+    let ship_group = nonzero32(summary.ship_group);
+    let system_id = u32_id(summary.solar_system_id);
+    let final_blow = summary.final_blow.as_ref();
+    json!({
+        "killmail_id": summary.killmail_id,
+        "killmail_hash": summary.killmail_hash,
+        "killmail_time": rfc3339_millis(time),
+        "total_value": summary.total_value,
+        "attacker_count": summary.attackers_count,
+        "is_npc": summary.npc_only,
+        "is_solo": summary.solo,
+        "ship_type_id": summary.victim.ship_type_id,
+        "ship_name": ship_type.and_then(|id| dims.type_info(id)).map(|info| info.name),
+        "ship_group_id": ship_group,
+        "ship_group_name": ship_group.and_then(|id| dims.group(id)).map(|group| group.name),
+        "ship_market_path": null,
+        "meta_group_id": ship_type.and_then(|id| dims.meta_group(id)),
+        "victim_character_id": summary.victim.character_id,
+        "victim_character_name": null,
+        "victim_corporation_id": summary.victim.corporation_id,
+        "victim_corporation_name": null,
+        "victim_alliance_id": summary.victim.alliance_id,
+        "victim_alliance_name": null,
+        "victim_faction_id": summary.victim.faction_id,
+        "final_blow_character_id": final_blow.and_then(|attacker| attacker.character_id),
+        "final_blow_character_name": null,
+        "final_blow_corporation_id": final_blow.and_then(|attacker| attacker.corporation_id),
+        "final_blow_corporation_name": null,
+        "final_blow_alliance_id": final_blow.and_then(|attacker| attacker.alliance_id),
+        "final_blow_alliance_name": null,
+        "final_blow_ship_type_id": final_blow.and_then(|attacker| attacker.ship_type_id),
+        "final_blow_ship_name": final_blow.and_then(|attacker| type_name(dims, attacker.ship_type_id)),
+        "solar_system_id": summary.solar_system_id,
+        "solar_system_name": system_id.and_then(|id| dims.system(id)).map(|system| system.name),
+        "solar_system_security": system_id.and_then(|id| dims.security(id)),
+        "region_id": nonzero32(summary.region_id),
+        "region_name": dims.region_name(summary.region_id),
+    })
 }
 
 fn summary_value(dims: &Dims, record: &CompatRecord) -> Value {
@@ -544,6 +614,7 @@ async fn killmails(
             system: query.system.clone(),
             constellation: query.constellation.clone(),
             region: query.region.clone(),
+            role: query.role.clone(),
             limit: Some(page.limit),
             ..Default::default()
         },
@@ -554,6 +625,19 @@ async fn killmails(
     if !factions.is_empty() {
         params.faction = factions;
         params.role = Role::Victim;
+    }
+    if kind == "latest" && item_types.is_empty() {
+        let records = indexed_page_records(&state, params, page).await?;
+        let data = records
+            .records
+            .iter()
+            .map(|record| summary_from_index(state.compat.dims(), record))
+            .collect();
+        return Ok(schema_response(
+            &request,
+            "killmails-response",
+            page_envelope(data, records.has_more, records.cursor),
+        ));
     }
     let records = page_records(&state, params, page, |record| {
         matches_type(state.compat.dims(), &kind, record) && item_type_matches(record, &item_types)

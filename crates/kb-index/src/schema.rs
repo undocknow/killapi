@@ -20,6 +20,7 @@ pub struct Fields {
     pub v_fac: Field,
     pub v_ship: Field,
     pub v_group: Field,
+    pub total_value: Field,
     pub a_char: Field,
     pub a_corp: Field,
     pub a_alli: Field,
@@ -71,7 +72,8 @@ pub fn schema() -> (Schema, Fields) {
     let v_alli = add_u64(&mut b, "v_alli", indexed_fast());
     let v_fac = add_u64(&mut b, "v_fac", indexed_fast());
     let v_ship = add_u64(&mut b, "v_ship", indexed_fast());
-    let v_group = add_u64(&mut b, "v_group", indexed());
+    let v_group = add_u64(&mut b, "v_group", indexed_fast());
+    let total_value = add_u64(&mut b, "total_value", fast());
     let a_char = add_u64(&mut b, "a_char", indexed());
     let a_corp = add_u64(&mut b, "a_corp", indexed());
     let a_alli = add_u64(&mut b, "a_alli", indexed());
@@ -106,6 +108,7 @@ pub fn schema() -> (Schema, Fields) {
         v_fac,
         v_ship,
         v_group,
+        total_value,
         a_char,
         a_corp,
         a_alli,
@@ -157,9 +160,13 @@ pub fn open_in_dir(path: &std::path::Path) -> tantivy::Result<(Index, Fields)> {
     // if a future schema adds a field in a different position.
     let actual = index.schema();
     let resolve = |field: Field| {
-        actual
-            .get_field(actual.get_field_name(field))
-            .unwrap_or(field)
+        if (field.field_id() as usize) < actual.num_fields() {
+            actual
+                .get_field(actual.get_field_name(field))
+                .unwrap_or(field)
+        } else {
+            field
+        }
     };
     let f = Fields {
         kid: resolve(fields.kid),
@@ -174,6 +181,7 @@ pub fn open_in_dir(path: &std::path::Path) -> tantivy::Result<(Index, Fields)> {
         v_fac: resolve(fields.v_fac),
         v_ship: resolve(fields.v_ship),
         v_group: resolve(fields.v_group),
+        total_value: resolve(fields.total_value),
         a_char: resolve(fields.a_char),
         a_corp: resolve(fields.a_corp),
         a_alli: resolve(fields.a_alli),
@@ -218,6 +226,7 @@ pub fn document(
     extracted: &Extracted,
     hash: &Hash20,
     fmt: u16,
+    total_value: f64,
     fields: &Fields,
 ) -> TantivyDocument {
     let mut doc = TantivyDocument::default();
@@ -243,6 +252,7 @@ pub fn document(
     }
     add(fields.v_ship, victim.ship_type);
     add(fields.v_group, u64::from(victim.ship_group));
+    add(fields.total_value, total_value.to_bits());
     if let Some(value) = victim.damage_taken {
         add(fields.damage_taken, value);
     }

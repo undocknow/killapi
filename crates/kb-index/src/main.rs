@@ -83,7 +83,7 @@ async fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            tracing::error!(%error, "index service");
+            tracing::error!(error = ?error, "index service");
             ExitCode::FAILURE
         }
     }

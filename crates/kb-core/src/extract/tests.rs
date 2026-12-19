@@ -535,7 +535,7 @@ fn serialization_keeps_absent_optional_fields_absent() {
     assert!(value.get("final_blow").is_none());
     assert!(value["victim"].get("character").is_none());
     assert!(value["victim"].get("damage_taken").is_none());
-    assert_eq!(EXTRACTOR_VERSION, 1);
+    assert_eq!(EXTRACTOR_VERSION, 2);
 }
 
 #[test]

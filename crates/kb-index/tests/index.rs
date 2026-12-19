@@ -218,6 +218,7 @@ fn property_corpus_matches_brute_force_and_pages_without_duplicates() {
                 &extracted,
                 &record.hash,
                 record.fmt,
+                42.0,
                 &fields,
             ))
             .unwrap();

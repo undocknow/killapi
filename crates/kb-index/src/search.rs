@@ -515,6 +515,8 @@ fn read_summary(segment: &SegmentReader, doc: DocId, kid: u64) -> tantivy::Resul
         killmail_id: kid,
         killmail_hash: crate::schema::hash_from_columns(hash0, hash1, hash2).to_hex(),
         killmail_time: rfc3339(time),
+        total_value: Some(f64::from_bits(required(segment, "total_value", doc)?)),
+        ship_group: required(segment, "v_group", doc)? as u32,
         solar_system_id: required(segment, "system", doc)?,
         constellation_id: optional(segment, "constellation", doc)?.unwrap_or(0) as u32,
         region_id: optional(segment, "region", doc)?.unwrap_or(0) as u32,

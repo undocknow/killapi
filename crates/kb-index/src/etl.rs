@@ -5,6 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use kb_core::{
+    compat::{Space, make_zkb},
     dims::Dims,
     extract::{BAD_VALUE, EXTRACTOR_VERSION, ExtractError, ExtractorRegistry, Quarantine},
     prices::PriceHistory,
@@ -281,6 +282,7 @@ impl Etl {
         let registry = self.registry.clone();
         let dims = self.dims.clone();
         let fields = self.fields;
+        let prices = self.price_history.clone();
         let results = self.rebuild_pool.install(|| {
             records
                 .par_iter()
@@ -292,7 +294,7 @@ impl Etl {
                             ExtractError::new(kb_core::extract::NO_EXTRACTOR),
                         ));
                     };
-                    prepare_record(record, format, &registry, &dims, &fields)
+                    prepare_record(record, format, &registry, &dims, &prices, &fields)
                         .map_err(|error| (record.clone(), Some(format.clone()), error))
                 })
                 .collect::<Vec<_>>()
@@ -386,7 +388,14 @@ impl Etl {
             )?;
             return Ok(false);
         };
-        match prepare_record(&record, &format, &self.registry, &self.dims, &self.fields) {
+        match prepare_record(
+            &record,
+            &format,
+            &self.registry,
+            &self.dims,
+            &self.price_history,
+            &self.fields,
+        ) {
             Ok(Some(prepared)) => {
                 let writer = self.writer.lock().await;
                 writer.add_document(prepared.document)?;
@@ -556,14 +565,28 @@ fn prepare_record(
     format: &FormatInfo,
     registry: &ExtractorRegistry,
     dims: &Dims,
+    prices: &PriceHistory,
     fields: &Fields,
 ) -> std::result::Result<Option<Prepared>, ExtractError> {
     let extracted = registry.extract(format, &record.body, dims)?;
     if extracted.id != u64::from(record.id.0) {
         return Err(ExtractError::new(BAD_VALUE));
     }
+    let zkb = make_zkb(
+        dims,
+        prices,
+        record,
+        &extracted,
+        Space::classify(dims, extracted.system, extracted.region),
+    );
     Ok(Some(Prepared {
-        document: schema::document(&extracted, &record.hash, record.fmt, fields),
+        document: schema::document(
+            &extracted,
+            &record.hash,
+            record.fmt,
+            zkb.total_value,
+            fields,
+        ),
         id: record.id.0,
         time: extracted.time,
     }))

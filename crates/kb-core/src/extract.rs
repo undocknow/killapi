@@ -10,7 +10,7 @@ use std::{
 };
 use thiserror::Error;
 
-pub const EXTRACTOR_VERSION: u16 = 1;
+pub const EXTRACTOR_VERSION: u16 = 2;
 pub const ESI_KILLMAIL_FAMILY: &str = "esi-killmail";
 
 pub const NO_EXTRACTOR: &str = "no_extractor";

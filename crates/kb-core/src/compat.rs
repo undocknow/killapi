@@ -270,7 +270,7 @@ fn attacker_has_group(dims: &Dims, extracted: &Extracted, group_id: u32) -> bool
         .any(|attacker| is_ship_type_in_group(dims, attacker.ship_type, group_id))
 }
 
-fn make_zkb(
+pub fn make_zkb(
     dims: &Dims,
     prices: &PriceHistory,
     record: &Record,
