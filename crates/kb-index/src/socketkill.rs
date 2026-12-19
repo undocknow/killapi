@@ -24,6 +24,7 @@ use std::{
 };
 
 const PAGE_SIZE: usize = 50;
+const TOP10_LIMIT: usize = 10_000;
 const HOUR: u32 = 3_600;
 const MONTH: u32 = 30 * 86_400;
 
@@ -405,7 +406,7 @@ fn ranked(map: BTreeMap<u64, usize>) -> Vec<Value> {
 async fn top10(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let params = SearchParams {
         from: Some(now().saturating_sub(HOUR)),
-        limit: PAGE_SIZE,
+        limit: TOP10_LIMIT,
         ..SearchParams::default()
     };
     let records = scan(

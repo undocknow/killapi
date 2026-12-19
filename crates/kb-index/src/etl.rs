@@ -21,6 +21,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
     time::{Duration, Instant},
 };
 use tantivy::{
@@ -83,6 +84,8 @@ pub struct Etl {
     config: Config,
     writer: Mutex<IndexWriter<TantivyDocument>>,
     rebuild_pool: rayon::ThreadPool,
+    bulk_next_pack: AtomicU32,
+    bulk_complete: AtomicBool,
 }
 
 impl Etl {
@@ -141,6 +144,7 @@ impl Etl {
         point_current(&root, &index_dir)?;
         let day_index = DayIndex::load(&DayIndex::path(&index_dir))?;
         let phase = read_payload(&index)?.map_or(Phase::Bulk, |payload| payload.phase);
+        let next_pack = read_payload(&index)?.map_or(0, |payload| payload.next_pack);
         let (threads, heap) = if phase == Phase::Bulk {
             (config.rebuild_threads, config.rebuild_heap_bytes)
         } else {
@@ -174,6 +178,8 @@ impl Etl {
             config,
             writer: Mutex::new(writer),
             rebuild_pool,
+            bulk_next_pack: AtomicU32::new(next_pack),
+            bulk_complete: AtomicBool::new(phase == Phase::Follow),
         }))
     }
 
@@ -213,6 +219,7 @@ impl Etl {
         if old
             .as_ref()
             .is_some_and(|payload| payload.phase == Phase::Follow)
+            && self.bulk_complete.load(Ordering::Relaxed)
         {
             return Ok(true);
         }
@@ -221,6 +228,7 @@ impl Etl {
             None => self.store.high_seq().await?,
         };
         let mut next_pack = old.as_ref().map_or(0, |payload| payload.next_pack);
+        self.bulk_next_pack.store(next_pack, Ordering::Relaxed);
         let state = self.store.status().await?;
         let max_pack = state.max_id >> 16;
         let mut formats = state
@@ -255,7 +263,11 @@ impl Etl {
         } else {
             CommitPayload::bulk(next_pack, snapshot_high)
         };
+        self.bulk_next_pack.store(next_pack, Ordering::Relaxed);
         self.commit(&payload).await?;
+        if finished {
+            self.bulk_complete.store(true, Ordering::Relaxed);
+        }
         Ok(finished)
     }
 
@@ -461,7 +473,9 @@ impl Etl {
             || (*cursor != *committed_cursor
                 && last_commit.elapsed() >= Duration::from_millis(self.config.commit_every_ms));
         if due {
-            self.commit(&CommitPayload::follow(*cursor)).await?;
+            let mut payload = CommitPayload::follow(*cursor);
+            payload.next_pack = self.bulk_next_pack.load(Ordering::Relaxed);
+            self.commit(&payload).await?;
             *committed_cursor = *cursor;
             *last_commit = Instant::now();
             pending.clear();
@@ -490,23 +504,24 @@ impl Etl {
         F: Future<Output = ()> + Send + 'static,
     {
         tokio::pin!(shutdown);
-        loop {
-            match self.bulk().await {
-                Ok(()) => break,
-                Err(error) => {
-                    tracing::error!(%error, "index bulk scan");
-                    tokio::select! {
-                        _ = &mut shutdown => return Ok(()),
-                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        let start = self.store.high_seq().await?;
+        let bulk = self.clone();
+        let mut bulk_task = tokio::spawn(async move {
+            loop {
+                match bulk.bulk().await {
+                    Ok(()) => break,
+                    Err(error) => {
+                        tracing::error!(%error, "index bulk scan");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
                     }
                 }
             }
-        }
-        let start = self.payload()?.map_or(0, |payload| payload.cursor_seq);
+        });
         let mut cursor = start;
         let mut committed = start;
         let mut pending = HashSet::new();
         let mut last_commit = Instant::now();
+        let mut bulk_done = false;
         loop {
             let mut idle = false;
             let tick = self.follow_tick(
@@ -518,6 +533,10 @@ impl Etl {
             );
             tokio::select! {
                 _ = &mut shutdown => break,
+                result = &mut bulk_task => {
+                    result.context("index bulk task")?;
+                    bulk_done = true;
+                }
                 result = tick => {
                     match result {
                         Ok(count) => idle = count == 0,
@@ -531,12 +550,18 @@ impl Etl {
                     }
                 }
             }
+            if bulk_done {
+                break;
+            }
             if idle || cursor == committed {
                 tokio::select! {
                     _ = &mut shutdown => break,
                     _ = tokio::time::sleep(Duration::from_millis(100)) => {}
                 }
             }
+        }
+        if !bulk_task.is_finished() {
+            bulk_task.abort();
         }
         if cursor != committed || !pending.is_empty() {
             self.commit(&CommitPayload::follow(cursor)).await?;

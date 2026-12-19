@@ -73,7 +73,7 @@ pub(crate) async fn scan(
     predicate: impl Fn(&CompatRecord) -> bool,
 ) -> Result<Vec<CompatRecord>, ApiError> {
     let mut output = Vec::new();
-    params.limit = take.map_or(200, |take| take.max(1).min(200));
+    params.limit = take.map_or(params.limit, |take| take.max(1).min(200));
     loop {
         let response = execute_search(etl, &params).await?;
         let next = response.next;
