@@ -224,8 +224,8 @@ window.KILLAPI_DOCS = {
       auth: "None", response: "Filter source JSON"
     },
     {
-      id: "socket-top", method: "GET", path: "/api/top10", title: "SocketKill top 10",
-      description: "Read the rolling-hour top kills by value.",
+      id: "socket-top", method: "GET", path: "/api/top10?period=7d", title: "SocketKill top 10",
+      description: "Read fixed-window rankings; default 7d, with period=1h|1d|7d|14d|30d or legacy day=YYYY-MM-DD.",
       auth: "None", response: "Top 10 JSON"
     },
     {

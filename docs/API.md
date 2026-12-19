@@ -215,6 +215,27 @@ curl "$BASE_URL/v1/feed/batches/100"
 
 The requested range is by **store sequence**, not by the number of NDJSON lines. Non-record store events do not produce output lines. A future start returns 404; a non-multiple returns 400. Complete batches are immutable; the head and incomplete batches have short cache lifetimes. Event objects have the same base fields as SSE data: `seq`, `killmail_id`, `killmail_hash`, `format`, and `ingested_at`.
 
+## Fixed-window rankings
+
+`GET /api/top10` returns rankings and the most valuable kills for a server-selected rolling window. It is independent of any kill-list page, filter, or date selection.
+
+| Parameter | Meaning |
+|---|---|
+| `period` | Fixed rolling window: `1h`, `1d`, `7d`, `14d`, or `30d`. Default `7d`. `window` is accepted as an alias |
+| `day` | Legacy single UTC day `YYYY-MM-DD`, returned with `window: "1d"`. Cannot be combined with `period` |
+
+The window metadata is a half-open UTC range: kills with `from <= time < to` are included, and `to` is the server anchor time for rolling periods (or the next UTC midnight for `day`). Rankings sort by count descending with entity ID ascending as the tie-break; `topValue` sorts by value descending with killmail ID descending as the tie-break. Each request scans a single cursor page capped at 100,000 records in descending killmail-ID order. If more than 100,000 records match the window, the response is deterministically the newest 100,000 by killmail ID, not a complete window aggregate, and `truncated` is `true`; `sampleSize` reports the number of records actually ranked.
+
+Response fields include `window`, `from`, `to`, `generatedAt`, `sampleSize`, `truncated`, `topValue`, and the `ships`, `shipGroups`, `systems`, `regions`, `victimCharacter`, `victimCorp`, `victimAlliance`, `victimFaction`, `finalBlowWeapon`, `killerCharacter`, `killerShip`, `killerCorp`, `killerAlliance`, and `killerFaction` lists. `topValue` entries include `killID`, `value`, `shipID`, `shipName`, `victimName`, `shipGroupID`, `shipGroupName`, `category`, `isStructure`, `victimCorporationName`, `systemID`, and `time`. `shipGroupName`, `category`, and `isStructure` come from local SDE dimensions; `victimName` and `victimCorporationName` remain `null` because the local index stores character and player-corporation IDs without names.
+
+```sh
+curl "$BASE_URL/api/top10"
+curl "$BASE_URL/api/top10?period=7d"
+curl "$BASE_URL/api/top10?day=2026-01-02"
+```
+
+An unsupported `period` or a combined `period` and `day` returns 400 `bad_request`.
+
 ## GraphQL
 
 `GET` and `POST /graphql` expose a read-only query schema. POST accepts the usual JSON `query` and optional `variables` fields. GET responses are cached briefly; POST and error responses are `no-store`.

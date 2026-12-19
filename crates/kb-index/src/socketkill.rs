@@ -1,5 +1,5 @@
 use crate::{
-    compat::{count, scan},
+    compat::{count, scan, scan_head},
     evekill,
     search::{Role, SearchParams},
     server::AppState,
@@ -26,7 +26,16 @@ use std::{
 const PAGE_SIZE: usize = 50;
 const TOP10_LIMIT: usize = 100_000;
 const HOUR: u32 = 3_600;
-const MONTH: u32 = 30 * 86_400;
+const DAY: u32 = 86_400;
+const MONTH: u32 = 30 * DAY;
+const TOP10_PERIODS: &[(&str, u32)] = &[
+    ("1h", HOUR),
+    ("1d", DAY),
+    ("7d", 7 * DAY),
+    ("14d", 14 * DAY),
+    ("30d", MONTH),
+];
+const TOP10_DEFAULT_PERIOD: (&str, u32) = ("7d", 7 * DAY);
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -409,40 +418,86 @@ fn ranked(map: BTreeMap<u64, usize>) -> Vec<Value> {
 
 #[derive(Default, Deserialize)]
 struct TopQuery {
+    #[serde(alias = "window")]
+    period: Option<String>,
     day: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TopWindow {
+    label: &'static str,
+    from: u32,
+    to: u32,
+}
+
+fn resolve_top_window(query: &TopQuery, anchor: u32) -> Result<TopWindow, ApiError> {
+    if let Some(day) = query.day.as_deref() {
+        if query.period.is_some() {
+            return Err(ApiError::bad_request("day cannot be combined with period"));
+        }
+        let from = kb_core::time::parse_esi_time(&format!("{day}T00:00:00Z"))
+            .ok_or_else(|| ApiError::bad_request("day must be a UTC YYYY-MM-DD date"))?;
+        return Ok(TopWindow {
+            label: "1d",
+            from,
+            to: from.saturating_add(DAY),
+        });
+    }
+    let (label, seconds) = match query.period.as_deref() {
+        Some(period) => TOP10_PERIODS
+            .iter()
+            .copied()
+            .find(|(label, _)| *label == period)
+            .ok_or_else(|| ApiError::bad_request("period must be one of 1h, 1d, 7d, 14d, 30d"))?,
+        None => TOP10_DEFAULT_PERIOD,
+    };
+    Ok(TopWindow {
+        label,
+        from: anchor.saturating_sub(seconds),
+        to: anchor,
+    })
+}
+
+async fn top10_window(
+    state: &AppState,
+    query: &TopQuery,
+    anchor: u32,
+    limit: usize,
+) -> Result<Value, ApiError> {
+    let window = resolve_top_window(query, anchor)?;
+    let params = SearchParams {
+        from: Some(window.from),
+        to: Some(window.to),
+        ..SearchParams::default()
+    };
+    let (records, truncated) =
+        scan_head(&state.etl, &state.store, &state.compat, params, limit).await?;
+    Ok(top10_records(
+        records,
+        state.compat.dims(),
+        &window,
+        anchor,
+        truncated,
+    ))
 }
 
 async fn top10(
     State(state): State<AppState>,
     Query(query): Query<TopQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let day = query
-        .day
-        .as_deref()
-        .map(|day| {
-            kb_core::time::parse_esi_time(&format!("{day}T00:00:00Z"))
-                .ok_or_else(|| ApiError::bad_request("day must be a UTC YYYY-MM-DD date"))
-        })
-        .transpose()?;
-    let params = SearchParams {
-        from: Some(day.unwrap_or_else(|| now().saturating_sub(7 * 86_400))),
-        to: day.map(|day| day.saturating_add(86_400)),
-        limit: TOP10_LIMIT,
-        ..SearchParams::default()
-    };
-    let records = scan(
-        &state.etl,
-        &state.store,
-        &state.compat,
-        params,
-        None,
-        |_| true,
-    )
-    .await?;
-    Ok(Json(top10_records(records, state.compat.dims())))
+    let anchor = now();
+    Ok(Json(
+        top10_window(&state, &query, anchor, TOP10_LIMIT).await?,
+    ))
 }
 
-fn top10_records(records: Vec<CompatRecord>, dims: &kb_core::dims::Dims) -> Value {
+fn top10_records(
+    records: Vec<CompatRecord>,
+    dims: &kb_core::dims::Dims,
+    window: &TopWindow,
+    generated_at: u32,
+    truncated: bool,
+) -> Value {
     let mut aggregate = Aggregate::default();
     let mut valuable = Vec::with_capacity(records.len());
     for record in &records {
@@ -481,17 +536,25 @@ fn top10_records(records: Vec<CompatRecord>, dims: &kb_core::dims::Dims) -> Valu
                 .ok()
                 .and_then(|id| dims.type_info(id))
                 .map(|info| info.name);
+            let group = dims.group(record.extracted.victim.ship_group);
             json!({
                 "killID": record.extracted.id, "value": record.zkb.total_value,
                 "shipID": record.extracted.victim.ship_type, "shipName": ship_name, "victimName": Value::Null,
+                "shipGroupID": record.extracted.victim.ship_group,
+                "shipGroupName": group.map(|group| group.name),
+                "category": group.and_then(|group| dims.category_name(group.category_id)),
+                "isStructure": group.map(|group| group.category_id == 65),
+                "victimCorporationName": Value::Null,
                 "systemID": record.extracted.system, "time": rfc3339_millis(record.extracted.time),
             })
         })
         .collect::<Vec<_>>();
     json!({
-        "window": "7d",
-        "generatedAt": rfc3339_millis(now()),
-        "sampleSize": records.len(), "topValue": top_value,
+        "window": window.label,
+        "from": rfc3339_millis(window.from),
+        "to": rfc3339_millis(window.to),
+        "generatedAt": rfc3339_millis(generated_at),
+        "sampleSize": records.len(), "truncated": truncated, "topValue": top_value,
         "ships": ranked(aggregate.ships), "shipGroups": ranked(aggregate.groups),
         "systems": ranked(aggregate.systems), "regions": ranked(aggregate.regions),
         "victimCharacter": ranked(aggregate.victim_characters),
@@ -794,13 +857,18 @@ mod tests {
         dims.types.insert(120, (100, "Laser".into()));
         dims.groups.insert(25, (6, "Frigate".into()));
         dims.groups.insert(100, (9, "Weapon".into()));
+        dims.categories.insert(6, "Ship".into());
         dims
     }
 
     fn record(id: u32) -> Record {
+        record_at(id, now().saturating_sub(id))
+    }
+
+    fn record_at(id: u32, time: u32) -> Record {
         let body = serde_json::json!({
             "killmail_id": id,
-            "killmail_time": kb_core::time::rfc3339(now().saturating_sub(id)),
+            "killmail_time": kb_core::time::rfc3339(time),
             "solar_system_id": 30000142,
             "victim": {"character_id": 90, "corporation_id": 91, "alliance_id": 92, "ship_type_id": 587, "damage_taken": 10,
                 "items": [{"flag": 27, "item_type_id": 120, "quantity_dropped": 1, "quantity_destroyed": 2}]},
@@ -816,10 +884,12 @@ mod tests {
     }
 
     async fn state(count: u32) -> (AppState, tempfile::TempDir) {
+        state_records((1..=count).map(record).collect()).await
+    }
+
+    async fn state_records(records: Vec<Record>) -> (AppState, tempfile::TempDir) {
         let temp = tempfile::tempdir().unwrap();
-        let store: Arc<dyn StoreView> = Arc::new(MockStore {
-            records: (1..=count).map(record).collect(),
-        });
+        let store: Arc<dyn StoreView> = Arc::new(MockStore { records });
         let config = crate::Config {
             data_dir: temp.path().to_owned(),
             writer_threads: 1,
@@ -841,6 +911,12 @@ mod tests {
             },
             temp,
         )
+    }
+
+    fn meta_time(value: &Value) -> u32 {
+        let text = value.as_str().unwrap();
+        assert!(text.ends_with(".000Z"), "{text}");
+        kb_core::time::parse_esi_time(&format!("{}Z", &text[..19])).unwrap()
     }
 
     async fn response(app: Router, uri: &str) -> (StatusCode, Value) {
@@ -895,10 +971,15 @@ mod tests {
         assert_eq!(filters["items"]["120"]["name"], "Laser");
         let (_, top) = response(app.clone(), "/api/top10").await;
         assert_eq!(top["window"], "7d");
+        assert_eq!(meta_time(&top["to"]) - meta_time(&top["from"]), 7 * DAY);
         assert_eq!(top["sampleSize"], 2);
+        assert_eq!(top["truncated"], false);
         assert_eq!(top["topValue"].as_array().unwrap().len(), 2);
         assert_eq!(top["killerCharacter"][0]["count"], 2);
         assert_eq!(top["topValue"][0]["shipName"], "Rifter");
+        assert_eq!(top["topValue"][0]["shipGroupName"], "Frigate");
+        assert_eq!(top["topValue"][0]["category"], "Ship");
+        assert_eq!(top["topValue"][0]["isStructure"], false);
         assert_eq!(top["ships"][0]["count"], 2);
         let (status, detail) = response(app, "/api/kill/1").await;
         assert_eq!(status, StatusCode::OK);
@@ -911,5 +992,229 @@ mod tests {
         assert_eq!(detail["victim"]["name"], Value::Null);
         assert!(detail["totalValue"].is_string());
         assert!(detail["killmailHash"].as_str().unwrap().len() == 40);
+    }
+
+    #[test]
+    fn top_window_defaults_periods_and_legacy_day_are_explicit() {
+        let anchor = 1_800_000_000;
+        let default = resolve_top_window(&TopQuery::default(), anchor).unwrap();
+        assert_eq!(
+            default,
+            TopWindow {
+                label: "7d",
+                from: anchor - 7 * DAY,
+                to: anchor,
+            }
+        );
+        for (label, seconds) in TOP10_PERIODS {
+            let window = resolve_top_window(
+                &TopQuery {
+                    period: Some((*label).into()),
+                    ..TopQuery::default()
+                },
+                anchor,
+            )
+            .unwrap();
+            assert_eq!(
+                window,
+                TopWindow {
+                    label,
+                    from: anchor - *seconds,
+                    to: anchor,
+                }
+            );
+        }
+        let day = resolve_top_window(
+            &TopQuery {
+                day: Some("2026-01-02".into()),
+                ..TopQuery::default()
+            },
+            anchor,
+        )
+        .unwrap();
+        let start = kb_core::time::parse_esi_time("2026-01-02T00:00:00Z").unwrap();
+        assert_eq!(
+            day,
+            TopWindow {
+                label: "1d",
+                from: start,
+                to: start + DAY,
+            }
+        );
+        for query in [
+            TopQuery {
+                period: Some("2d".into()),
+                ..TopQuery::default()
+            },
+            TopQuery {
+                period: Some("7d".into()),
+                day: Some("2026-01-02".into()),
+            },
+            TopQuery {
+                day: Some("2026-02-30".into()),
+                ..TopQuery::default()
+            },
+        ] {
+            assert!(resolve_top_window(&query, anchor).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn top10_explicit_windows_bound_records_and_metadata() {
+        let base = now();
+        let historical = kb_core::time::parse_esi_time("2026-01-02T12:00:00Z").unwrap();
+        let (state, _temp) = state_records(vec![
+            record_at(1, base.saturating_sub(30)),
+            record_at(2, base.saturating_sub(2 * HOUR)),
+            record_at(3, base.saturating_sub(8 * DAY)),
+            record_at(4, historical),
+        ])
+        .await;
+        let app = routes().with_state(state);
+
+        let (status, default) = response(app.clone(), "/api/top10").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(default["window"], "7d");
+        assert_eq!(
+            meta_time(&default["to"]) - meta_time(&default["from"]),
+            7 * DAY
+        );
+        assert_eq!(default["sampleSize"], 2);
+
+        let (status, hour) = response(app.clone(), "/api/top10?period=1h").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(hour["window"], "1h");
+        assert_eq!(meta_time(&hour["to"]) - meta_time(&hour["from"]), HOUR);
+        assert_eq!(hour["sampleSize"], 1);
+
+        let (status, alias) = response(app.clone(), "/api/top10?window=7d").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(alias["window"], "7d");
+        assert_eq!(alias["sampleSize"], 2);
+
+        let (status, month) = response(app.clone(), "/api/top10?period=30d").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(month["window"], "30d");
+        assert_eq!(
+            meta_time(&month["to"]) - meta_time(&month["from"]),
+            30 * DAY
+        );
+        assert_eq!(month["sampleSize"], 3);
+
+        let (status, day) = response(app.clone(), "/api/top10?day=2026-01-02").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(day["window"], "1d");
+        assert_eq!(meta_time(&day["from"]), historical - 12 * HOUR);
+        assert_eq!(meta_time(&day["to"]) - meta_time(&day["from"]), DAY);
+        assert_eq!(day["sampleSize"], 1);
+
+        let (status, error) = response(app.clone(), "/api/top10?period=90d").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error["error"], "bad_request");
+
+        let (status, error) = response(app, "/api/top10?period=7d&day=2026-01-02").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error["error"], "bad_request");
+    }
+
+    #[tokio::test]
+    async fn top10_rankings_are_deterministic_for_ties_and_values() {
+        let (state, _temp) = state(1).await;
+        let format = FormatInfo::new(
+            1,
+            "esi-killmail",
+            Some("2024-01-01".into()),
+            FormatOrigin::Esi,
+        );
+        let build = |id: u32, victim: u64, attacker: u64, value: f64| {
+            let mut record = state.compat.build(record(id), format.clone()).unwrap();
+            record.extracted.victim.character = Some(victim);
+            record.extracted.attackers[0].character = Some(attacker);
+            record.zkb.total_value = value;
+            record
+        };
+        let records = vec![
+            build(1, 10, 100, 50.0),
+            build(2, 11, 100, 50.0),
+            build(3, 10, 101, 100.0),
+            build(4, 12, 102, 50.0),
+        ];
+        let window = TopWindow {
+            label: "7d",
+            from: 1_700_000_000,
+            to: 1_700_604_800,
+        };
+        let dims = state.compat.dims();
+        let forward = top10_records(records.clone(), dims, &window, window.to, false);
+        let mut reversed_records = records;
+        reversed_records.reverse();
+        let reversed = top10_records(reversed_records, dims, &window, window.to, false);
+
+        assert_eq!(forward, reversed);
+        assert_eq!(forward["window"], "7d");
+        assert_eq!(meta_time(&forward["from"]), window.from);
+        assert_eq!(meta_time(&forward["to"]), window.to);
+        assert_eq!(meta_time(&forward["generatedAt"]), window.to);
+        assert_eq!(forward["sampleSize"], 4);
+        assert_eq!(forward["truncated"], false);
+        let ids = |list: &Value| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["id"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&forward["killerCharacter"]), vec![100, 101, 102]);
+        assert_eq!(ids(&forward["victimCharacter"]), vec![10, 11, 12]);
+        let valuable = forward["topValue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["killID"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(valuable, vec![3, 4, 2, 1]);
+        assert_eq!(forward["topValue"][0]["category"], "Ship");
+        assert_eq!(forward["topValue"][0]["isStructure"], false);
+        assert_eq!(forward["topValue"][0]["shipGroupName"], "Frigate");
+        assert!(
+            top10_records(Vec::new(), dims, &window, window.to, true)["truncated"]
+                .as_bool()
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn top10_scan_path_truncates_deterministically_to_newest_ids() {
+        let base = now();
+        let (state, _temp) = state_records(vec![
+            record_at(1, base.saturating_sub(3)),
+            record_at(2, base.saturating_sub(2)),
+            record_at(3, base.saturating_sub(1)),
+        ])
+        .await;
+        let first = top10_window(&state, &TopQuery::default(), base, 2)
+            .await
+            .unwrap();
+        let second = top10_window(&state, &TopQuery::default(), base, 2)
+            .await
+            .unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first["window"], "7d");
+        assert_eq!(meta_time(&first["to"]) - meta_time(&first["from"]), 7 * DAY);
+        assert_eq!(first["sampleSize"], 2);
+        assert_eq!(first["truncated"], true);
+        assert_eq!(first["killerCharacter"][0]["count"], 2);
+        let valuable = first["topValue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["killID"].as_u64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(valuable, vec![3, 2]);
+        let complete = top10_window(&state, &TopQuery::default(), base, 3)
+            .await
+            .unwrap();
+        assert_eq!(complete["sampleSize"], 3);
+        assert_eq!(complete["truncated"], false);
     }
 }
