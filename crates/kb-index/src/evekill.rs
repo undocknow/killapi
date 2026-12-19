@@ -286,6 +286,8 @@ struct ListQuery {
 
     item_type: Option<String>,
     role: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -615,6 +617,8 @@ async fn killmails(
             constellation: query.constellation.clone(),
             region: query.region.clone(),
             role: query.role.clone(),
+            from: query.from.clone(),
+            to: query.to.clone(),
             limit: Some(page.limit),
             ..Default::default()
         },

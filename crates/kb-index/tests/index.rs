@@ -383,6 +383,66 @@ async fn follow_replay_quarantine_and_drop_resume() {
 }
 
 #[tokio::test]
+async fn live_progress_does_not_mark_bulk_complete() {
+    let records = (0..=105)
+        .map(|pack| generated((pack << 16) | 1).0)
+        .collect();
+    let (temp, store) = store_with_records(records);
+    let config = self::config(&temp, &temp.path().join("store"));
+    let etl = Etl::open(config.clone(), store.clone(), Arc::new(Dims::default())).unwrap();
+    assert!(!etl.bulk_chunk(100).await.unwrap());
+    etl.follow_from(0).await.unwrap();
+    let payload = etl.payload().unwrap().unwrap();
+    assert_eq!(payload.phase, kb_index::Phase::Bulk);
+    assert_eq!(payload.next_pack, 100);
+    drop(etl);
+
+    let resumed = Etl::open(config, store, Arc::new(Dims::default())).unwrap();
+    resumed.bulk().await.unwrap();
+    assert!(resumed.docs() >= 106);
+    assert_eq!(resumed.payload().unwrap().unwrap().next_pack, 106);
+    assert_eq!(resumed.payload().unwrap().unwrap().phase, kb_index::Phase::Follow);
+}
+
+#[tokio::test]
+async fn follow_continues_after_bulk_completion() {
+    let (temp, store) = store_with_records(vec![generated(1).0]);
+    let paths = StorePaths::new(temp.path().join("store"));
+    let config = self::config(&temp, &temp.path().join("store"));
+    let etl = Etl::open(config, store, Arc::new(Dims::default())).unwrap();
+    let (shutdown, signal) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(etl.clone().run(async {
+        let _ = signal.await;
+    }));
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let record = generated(2).0;
+    let mut journal = JournalWriter::open(
+        &paths.journal.join("j-0000000000000001.kjl"),
+        0,
+        JournalWriter::DEFAULT_ROLL_BYTES,
+    )
+    .unwrap();
+    journal
+        .append_group(&[JournalRecord { seq: 2, flags: 0, record: record.clone() }], 0, true)
+        .unwrap();
+    let mut events = EventWriter::open(
+        &paths.events.join("e-0000000000000001.kev"),
+        EventWriter::DEFAULT_ROLL_BYTES,
+    )
+    .unwrap();
+    events.append_group(&[Event::record(2, &record)], true).unwrap();
+    for _ in 0..100 {
+        if etl.docs() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(etl.docs(), 2);
+    shutdown.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn routes_return_summary_json_and_aliases_override_query() {
     let records: Vec<_> = (1..=5).map(|id| generated(id).0).collect();
     let victim_character = ExtractorRegistry::new()
