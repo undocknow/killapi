@@ -206,6 +206,39 @@ impl CompatBuilder {
             rfc3339_millis(record.extracted.time).into(),
         );
         object.insert("zkb".into(), serde_json::to_value(&record.zkb)?);
+        if let Ok(system_id) = u32::try_from(record.extracted.system) {
+            object.insert(
+                "solar_system_name".into(),
+                self.dims
+                    .system(system_id)
+                    .map_or(Value::Null, |system| system.name.into()),
+            );
+            object.insert(
+                "solar_system_security".into(),
+                serde_json::to_value(self.dims.security(system_id))?,
+            );
+            if let Some(system) = self.dims.system(system_id) {
+                object.insert("region_id".into(), system.region_id.into());
+                object.insert(
+                    "region_name".into(),
+                    self.dims
+                        .region_name(system.region_id)
+                        .map_or(Value::Null, |name| name.into()),
+                );
+            }
+        }
+        if let Some(victim) = object.get_mut("victim").and_then(Value::as_object_mut) {
+            let group_id = record.extracted.victim.ship_group;
+            if group_id != 0 {
+                victim.insert("ship_group_id".into(), group_id.into());
+                victim.insert(
+                    "ship_group_name".into(),
+                    self.dims
+                        .group(group_id)
+                        .map_or(Value::Null, |group| group.name.into()),
+                );
+            }
+        }
         Ok(value)
     }
 }
@@ -515,6 +548,11 @@ mod tests {
         assert_eq!(esi["killmail_time"], "2020-01-02T03:04:05.000Z");
         assert_eq!(esi["zkb"]["totalValue"], record.zkb.total_value);
         assert_eq!(esi["zkb"]["attackerCount"], 1);
+        assert_eq!(esi["solar_system_name"], "Jita");
+        assert_eq!(esi["region_id"], 10000002);
+        assert_eq!(esi["solar_system_security"], 0.95);
+        assert_eq!(esi["victim"]["ship_group_id"], 25);
+        assert_eq!(esi["victim"]["ship_group_name"], "Frigate");
     }
 
     #[test]
