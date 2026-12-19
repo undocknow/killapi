@@ -10,11 +10,11 @@ internal_token_env = "KB_INTERNAL_TOKEN"
 base_url = "https://esi.evetech.net"
 compat_date = "2020-01-01"
 user_agent = "killapi/0.0.0 (WinterCo; https://killapi.winterco.org)" # REQUIRED: app name/version + contact
-tokens_per_window = 1800
+tokens_per_window = 18000
 window_secs = 900
 untrusted_share = 0.8
 peer_share = 0.2
-max_inflight = 4
+max_inflight = 16
 request_timeout_secs = 15
 
 [limits]
