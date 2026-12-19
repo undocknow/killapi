@@ -8,7 +8,10 @@ use std::process::ExitCode;
 static GLOBAL: MiMalloc = MiMalloc;
 
 #[derive(Parser)]
-#[command(name = "kb-ingest", about = "killapi durable submission and ESI ingest service")]
+#[command(
+    name = "kb-ingest",
+    about = "killapi durable submission and ESI ingest service"
+)]
 struct Cli {
     #[arg(long, default_value = "/etc/killapi/ingest.toml")]
     config: PathBuf,

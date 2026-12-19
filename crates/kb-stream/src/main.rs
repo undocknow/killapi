@@ -7,7 +7,10 @@ use std::{path::PathBuf, process::ExitCode};
 static GLOBAL: MiMalloc = MiMalloc;
 
 #[derive(Debug, Parser)]
-#[command(name = "kb-stream", about = "killapi realtime SSE and public event feed")]
+#[command(
+    name = "kb-stream",
+    about = "killapi realtime SSE and public event feed"
+)]
 struct Cli {
     #[arg(long, default_value = "/etc/killapi/stream.toml")]
     config: PathBuf,

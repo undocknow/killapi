@@ -70,11 +70,7 @@ pub fn start(ingest: &Arc<Ingest>) -> anyhow::Result<Workers> {
         .context("ingest workers already started")?;
     let cancel = CancellationToken::new();
     let batch_cancel = CancellationToken::new();
-    let batch_task = tokio::spawn(run_batcher(
-        ingest.clone(),
-        receiver,
-        batch_cancel.clone(),
-    ));
+    let batch_task = tokio::spawn(run_batcher(ingest.clone(), receiver, batch_cancel.clone()));
     let mut tasks = Vec::with_capacity(ingest.config.esi.max_inflight);
     for _ in 0..ingest.config.esi.max_inflight {
         tasks.push(tokio::spawn(run_worker(
@@ -125,7 +121,11 @@ async fn run_worker(ingest: Arc<Ingest>, cancel: CancellationToken) {
         }
         let lane_one = ingest.budget.lane_available(1, now);
         let lane_three = ingest.budget.lane_available(3, now);
-        let item = match ingest.db.claim_next(now, lane_one, lane_three, LEASE_MS).await {
+        let item = match ingest
+            .db
+            .claim_next(now, lane_one, lane_three, LEASE_MS)
+            .await
+        {
             Ok(item) => item,
             Err(error) => {
                 tracing::error!(%error, "claim ingest queue item");
@@ -192,8 +192,11 @@ async fn process_item(ingest: &Arc<Ingest>, item: QueueItem) {
         }
     };
     let status = response.status();
-    metrics::counter!("kb_ingest_esi_responses_total", "status" => status.as_u16().to_string()).increment(1);
-    ingest.budget.settle(item.lane, status.is_success(), ingest.now_ms());
+    metrics::counter!("kb_ingest_esi_responses_total", "status" => status.as_u16().to_string())
+        .increment(1);
+    ingest
+        .budget
+        .settle(item.lane, status.is_success(), ingest.now_ms());
     if response
         .headers()
         .get(RATELIMIT_REMAINING)
@@ -212,7 +215,12 @@ async fn process_item(ingest: &Arc<Ingest>, item: QueueItem) {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(1);
-        pause(ingest, ingest.now_ms().saturating_add((seconds as i64).saturating_mul(1_000)));
+        pause(
+            ingest,
+            ingest
+                .now_ms()
+                .saturating_add((seconds as i64).saturating_mul(1_000)),
+        );
         release(ingest, &item, ingest.now_ms(), item.attempts as u32).await;
         return;
     }
@@ -224,13 +232,24 @@ async fn process_item(ingest: &Arc<Ingest>, item: QueueItem) {
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(60)
             .saturating_add(1);
-        pause(ingest, ingest.now_ms().saturating_add((seconds as i64).saturating_mul(1_000)));
+        pause(
+            ingest,
+            ingest
+                .now_ms()
+                .saturating_add((seconds as i64).saturating_mul(1_000)),
+        );
         release(ingest, &item, ingest.now_ms(), item.attempts as u32).await;
         return;
     }
     if status == StatusCode::NOT_FOUND || status == StatusCode::UNPROCESSABLE_ENTITY {
         metrics::counter!("kb_ingest_bad_pair_total").increment(1);
-        resolve(ingest, &item, Terminal::Failed(FailReason::BadPair), item.attempts as u32).await;
+        resolve(
+            ingest,
+            &item,
+            Terminal::Failed(FailReason::BadPair),
+            item.attempts as u32,
+        )
+        .await;
         return;
     }
     if status != StatusCode::OK {
@@ -255,13 +274,25 @@ async fn process_item(ingest: &Arc<Ingest>, item: QueueItem) {
         Ok(compatibility) => compatibility.unwrap_or_default(),
         Err(error) => {
             tracing::warn!(%error, id, "invalid ESI compatibility header");
-            resolve(ingest, &item, Terminal::Failed(FailReason::BadBody), item.attempts as u32).await;
+            resolve(
+                ingest,
+                &item,
+                Terminal::Failed(FailReason::BadBody),
+                item.attempts as u32,
+            )
+            .await;
             return;
         }
     };
     if body.len() > MAX_BODY_BYTES || body_killmail_id(&body) != Some(id as u64) {
         metrics::counter!("kb_ingest_bad_body_total").increment(1);
-        resolve(ingest, &item, Terminal::Failed(FailReason::BadBody), item.attempts as u32).await;
+        resolve(
+            ingest,
+            &item,
+            Terminal::Failed(FailReason::BadBody),
+            item.attempts as u32,
+        )
+        .await;
         return;
     }
     let fmt_key = format!("esi-killmail;{compatibility};esi");
@@ -270,7 +301,13 @@ async fn process_item(ingest: &Arc<Ingest>, item: QueueItem) {
         Err(error) => {
             tracing::warn!(%error, id, "encode store append frame");
             metrics::counter!("kb_ingest_bad_body_total").increment(1);
-            resolve(ingest, &item, Terminal::Failed(FailReason::BadBody), item.attempts as u32).await;
+            resolve(
+                ingest,
+                &item,
+                Terminal::Failed(FailReason::BadBody),
+                item.attempts as u32,
+            )
+            .await;
             return;
         }
     };
@@ -285,7 +322,13 @@ async fn process_item(ingest: &Arc<Ingest>, item: QueueItem) {
         .await
         .is_err()
     {
-        release(ingest, &item, ingest.now_ms() + STORE_REQUEUE_MS, item.attempts as u32).await;
+        release(
+            ingest,
+            &item,
+            ingest.now_ms() + STORE_REQUEUE_MS,
+            item.attempts as u32,
+        )
+        .await;
         return;
     }
     if finished.await.is_err() {
@@ -299,18 +342,32 @@ struct KillmailId {
 }
 
 fn body_killmail_id(body: &[u8]) -> Option<u64> {
-    serde_json::from_slice::<KillmailId>(body).ok().map(|body| body.killmail_id)
+    serde_json::from_slice::<KillmailId>(body)
+        .ok()
+        .map(|body| body.killmail_id)
 }
 
 async fn retry_upstream(ingest: &Arc<Ingest>, item: QueueItem) {
     let attempts = (item.attempts as u32).saturating_add(1);
     if attempts >= 24 {
         metrics::counter!("kb_ingest_upstream_total").increment(1);
-        resolve(ingest, &item, Terminal::Failed(FailReason::Upstream), attempts).await;
+        resolve(
+            ingest,
+            &item,
+            Terminal::Failed(FailReason::Upstream),
+            attempts,
+        )
+        .await;
     } else {
         let jitter = rand::rng().random_range(0.8..=1.2);
         let delay = backoff_ms(attempts, jitter);
-        release(ingest, &item, ingest.now_ms().saturating_add(delay), attempts).await;
+        release(
+            ingest,
+            &item,
+            ingest.now_ms().saturating_add(delay),
+            attempts,
+        )
+        .await;
     }
 }
 
@@ -321,7 +378,9 @@ fn backoff_ms(attempts: u32, jitter: f64) -> i64 {
 }
 
 fn pause(ingest: &Ingest, until_ms: i64) {
-    ingest.paused_until_ms.fetch_max(until_ms, Ordering::Relaxed);
+    ingest
+        .paused_until_ms
+        .fetch_max(until_ms, Ordering::Relaxed);
     ingest.wake();
 }
 
@@ -333,7 +392,11 @@ async fn release(ingest: &Ingest, item: &QueueItem, not_before_ms: i64, attempts
 }
 
 async fn resolve(ingest: &Ingest, item: &QueueItem, terminal: Terminal, attempts: u32) {
-    if let Err(error) = ingest.db.resolve(item, terminal, ingest.now_ms(), attempts).await {
+    if let Err(error) = ingest
+        .db
+        .resolve(item, terminal, ingest.now_ms(), attempts)
+        .await
+    {
         tracing::error!(%error, id = item.id, "resolve queue item");
     }
     ingest.wake();
@@ -396,7 +459,9 @@ async fn run_batcher(
                     }
                 }
             };
-            let Some(next) = next else { break; };
+            let Some(next) = next else {
+                break;
+            };
             if !batch.is_empty()
                 && (bytes + next.frame.len() > MAX_APPEND_BYTES || batch.len() == MAX_APPEND_ITEMS)
             {
@@ -434,14 +499,16 @@ async fn flush_batch(ingest: &Arc<Ingest>, batch: Vec<Accepted>) {
         .send()
         .await;
     let results = match response {
-        Ok(response) if response.status().is_success() => match response.json::<AppendResponse>().await {
-            Ok(response) if response.results.len() == batch.len() => Some(response.results),
-            Ok(_) => None,
-            Err(error) => {
-                tracing::warn!(%error, "decode store append response");
-                None
+        Ok(response) if response.status().is_success() => {
+            match response.json::<AppendResponse>().await {
+                Ok(response) if response.results.len() == batch.len() => Some(response.results),
+                Ok(_) => None,
+                Err(error) => {
+                    tracing::warn!(%error, "decode store append response");
+                    None
+                }
             }
-        },
+        }
         Ok(response) => {
             if response.status() != StatusCode::SERVICE_UNAVAILABLE {
                 tracing::warn!(status = %response.status(), "store append failed");
@@ -471,7 +538,8 @@ async fn flush_batch(ingest: &Arc<Ingest>, batch: Vec<Accepted>) {
                         continue;
                     }
                 };
-                metrics::counter!("kb_ingest_store_appends_total", "result" => result.status).increment(1);
+                metrics::counter!("kb_ingest_store_appends_total", "result" => result.status)
+                    .increment(1);
                 resolved.push((&accepted.item, terminal, accepted.item.attempts as u32));
             }
             if let Err(error) = ingest.db.resolve_batch(&resolved, ingest.now_ms()).await {
@@ -502,7 +570,10 @@ mod tests {
 
     #[test]
     fn validates_only_the_killmail_id_field() {
-        assert_eq!(body_killmail_id(br#"{"killmail_id":42,"unexpected":{"anything":true}}"#), Some(42));
+        assert_eq!(
+            body_killmail_id(br#"{"killmail_id":42,"unexpected":{"anything":true}}"#),
+            Some(42)
+        );
         assert_eq!(body_killmail_id(br#"{"killmail_id":42.0}"#), None);
         assert_eq!(body_killmail_id(br#"{"killmail_id":43}"#), Some(43));
         assert_eq!(body_killmail_id(br#"{"victim":{}}"#), None);

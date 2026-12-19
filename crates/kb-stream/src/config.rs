@@ -60,17 +60,38 @@ impl Default for Config {
 
 impl Config {
     pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.listen.0.is_empty(), "at least one listener is required");
+        anyhow::ensure!(
+            !self.listen.0.is_empty(),
+            "at least one listener is required"
+        );
         anyhow::ensure!(self.max_conns > 0, "max_conns must be nonzero");
-        anyhow::ensure!(self.max_conns_per_ip > 0, "max_conns_per_ip must be nonzero");
+        anyhow::ensure!(
+            self.max_conns_per_ip > 0,
+            "max_conns_per_ip must be nonzero"
+        );
         anyhow::ensure!(self.max_body_conns > 0, "max_body_conns must be nonzero");
         anyhow::ensure!(self.shards > 0, "shards must be nonzero");
-        anyhow::ensure!(self.client_queue_frames > 0, "client_queue_frames must be nonzero");
-        anyhow::ensure!(self.max_lifetime_secs > 0, "max_lifetime_secs must be nonzero");
+        anyhow::ensure!(
+            self.client_queue_frames > 0,
+            "client_queue_frames must be nonzero"
+        );
+        anyhow::ensure!(
+            self.max_lifetime_secs > 0,
+            "max_lifetime_secs must be nonzero"
+        );
         anyhow::ensure!(self.heartbeat_secs > 0, "heartbeat_secs must be nonzero");
-        anyhow::ensure!(self.max_since_age_hours > 0, "max_since_age_hours must be nonzero");
-        anyhow::ensure!(self.poll_interval_ms > 0, "poll_interval_ms must be nonzero");
-        anyhow::ensure!(self.broadcast_capacity > 0, "broadcast_capacity must be nonzero");
+        anyhow::ensure!(
+            self.max_since_age_hours > 0,
+            "max_since_age_hours must be nonzero"
+        );
+        anyhow::ensure!(
+            self.poll_interval_ms > 0,
+            "poll_interval_ms must be nonzero"
+        );
+        anyhow::ensure!(
+            self.broadcast_capacity > 0,
+            "broadcast_capacity must be nonzero"
+        );
         anyhow::ensure!(self.io_threads > 0, "io_threads must be nonzero");
         anyhow::ensure!(self.io_queue > 0, "io_queue must be nonzero");
         anyhow::ensure!(

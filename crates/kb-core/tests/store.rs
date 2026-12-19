@@ -4,8 +4,7 @@ use kb_core::{
     store::{
         Event, EventWriter, FormatInfo, FormatOrigin, FormatRegistry, JournalRecord, JournalWriter,
         LocalStore, Manifest, PackBuilder, Reader, ReaderOpts, Record, StoreError, StorePaths,
-        StoreView,
-        recover_event_file, recover_journal_file, scan_journal,
+        StoreView, recover_event_file, recover_journal_file, scan_journal,
     },
 };
 use proptest::{collection::vec, prelude::*};
@@ -18,14 +17,22 @@ use std::{
 };
 
 fn format() -> FormatInfo {
-    FormatInfo::new(1, "esi-killmail", Some("2020-01-01".into()), FormatOrigin::Esi)
+    FormatInfo::new(
+        1,
+        "esi-killmail",
+        Some("2020-01-01".into()),
+        FormatOrigin::Esi,
+    )
 }
 
 fn initialize(root: &std::path::Path) -> (StorePaths, Manifest) {
     let paths = StorePaths::new(root);
     paths.ensure().unwrap();
     let manifest = Manifest::new(vec![format()]);
-    FormatRegistry::new(manifest.formats.clone()).unwrap().commit(&paths.formats()).unwrap();
+    FormatRegistry::new(manifest.formats.clone())
+        .unwrap()
+        .commit(&paths.formats())
+        .unwrap();
     manifest.commit(root).unwrap();
     (paths, manifest)
 }
@@ -43,7 +50,11 @@ fn record(id: u32, tag: u8) -> Record {
 fn journal_record(seq: u64, id: u32) -> JournalRecord {
     let mut record = record(id, seq as u8);
     record.body = Bytes::from(vec![seq as u8; 100 + seq as usize % 7]);
-    JournalRecord { seq, flags: 0, record }
+    JournalRecord {
+        seq,
+        flags: 0,
+        record,
+    }
 }
 
 fn reader_opts() -> ReaderOpts {
@@ -137,7 +148,9 @@ fn crash_truncation_keeps_exact_complete_prefixes() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, _) = initialize(temp.path());
     let mut journal = JournalWriter::create(&paths.journal, 1, 0).unwrap();
-    let journal_records: Vec<_> = (1..=3).map(|seq| journal_record(seq, 1_000 + seq as u32)).collect();
+    let journal_records: Vec<_> = (1..=3)
+        .map(|seq| journal_record(seq, 1_000 + seq as u32))
+        .collect();
     journal.append_group(&journal_records, 0, true).unwrap();
     let journal_path = journal.path().to_owned();
     let journal_bytes = fs::read(&journal_path).unwrap();
@@ -145,18 +158,35 @@ fn crash_truncation_keeps_exact_complete_prefixes() {
     for cut in 16..=journal_bytes.len() {
         fs::write(&journal_path, &journal_bytes[..cut]).unwrap();
         let scan = recover_journal_file(&journal_path, false).unwrap();
-        let expected: Vec<_> = original_entries.iter()
+        let expected: Vec<_> = original_entries
+            .iter()
             .take_while(|entry| entry.offset + entry.len as u64 <= cut as u64)
             .map(|entry| entry.seq)
             .collect();
-        assert_eq!(scan.entries.iter().map(|entry| entry.seq).collect::<Vec<_>>(), expected, "journal cut {cut}");
-        let expected_len = original_entries.get(expected.len()).map_or(journal_bytes.len() as u64, |entry| entry.offset);
-        assert_eq!(fs::metadata(&journal_path).unwrap().len(), expected_len, "journal cut {cut}");
+        assert_eq!(
+            scan.entries
+                .iter()
+                .map(|entry| entry.seq)
+                .collect::<Vec<_>>(),
+            expected,
+            "journal cut {cut}"
+        );
+        let expected_len = original_entries
+            .get(expected.len())
+            .map_or(journal_bytes.len() as u64, |entry| entry.offset);
+        assert_eq!(
+            fs::metadata(&journal_path).unwrap().len(),
+            expected_len,
+            "journal cut {cut}"
+        );
     }
 
     fs::write(&journal_path, &journal_bytes).unwrap();
     let mut event = EventWriter::create_with_roll(&paths.events, 1, 16 * 1024 * 1024).unwrap();
-    let events: Vec<_> = journal_records.iter().map(|value| Event::record(value.seq, &value.record)).collect();
+    let events: Vec<_> = journal_records
+        .iter()
+        .map(|value| Event::record(value.seq, &value.record))
+        .collect();
     event.append_group(&events, true).unwrap();
     let event_path = event.path().to_owned();
     let event_bytes = fs::read(&event_path).unwrap();
@@ -166,7 +196,10 @@ fn crash_truncation_keeps_exact_complete_prefixes() {
         let complete = (cut - 16) / 48;
         assert_eq!(scan.records as usize, complete, "event cut {cut}");
         assert_eq!(scan.next_seq, 1 + complete as u64);
-        assert_eq!(fs::metadata(&event_path).unwrap().len(), 16 + complete as u64 * 48);
+        assert_eq!(
+            fs::metadata(&event_path).unwrap().len(),
+            16 + complete as u64 * 48
+        );
     }
 
     // An invalid record in a closed file is fatal rather than silently truncated.
@@ -182,7 +215,9 @@ fn closed_file_corruption_is_an_integrity_error_never_wrong_data() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut manifest) = initialize(temp.path());
     let mut journal = JournalWriter::create(&paths.journal, 1, 0).unwrap();
-    let values: Vec<_> = (1..=3).map(|seq| journal_record(seq, 2_000 + seq as u32)).collect();
+    let values: Vec<_> = (1..=3)
+        .map(|seq| journal_record(seq, 2_000 + seq as u32))
+        .collect();
     journal.append_group(&values, 0, true).unwrap();
     let journal_path = journal.path().to_owned();
     manifest.high_seq = 3;
@@ -197,8 +232,10 @@ fn closed_file_corruption_is_an_integrity_error_never_wrong_data() {
     assert!(matches!(reader.get(2_003), Err(StoreError::Integrity(_))));
     fs::write(&journal_path, original_journal).unwrap();
 
-    let packed = PackBuilder::new(2, 1).with_zstd_level(3)
-        .merge(None, [record(0x20077, 9)], &paths.packs).unwrap();
+    let packed = PackBuilder::new(2, 1)
+        .with_zstd_level(3)
+        .merge(None, [record(0x20077, 9)], &paths.packs)
+        .unwrap();
     manifest.packs.push(packed.meta.clone());
     manifest.commit(temp.path()).unwrap();
     let pack_reader = Reader::open(temp.path(), reader_opts()).unwrap();
@@ -208,7 +245,10 @@ fn closed_file_corruption_is_an_integrity_error_never_wrong_data() {
     let checksum_byte = entry.offset as usize + entry.len as usize - 1;
     pack_bytes[checksum_byte] ^= 1;
     fs::write(&packed.path, pack_bytes).unwrap();
-    assert!(matches!(pack_reader.get(0x20077), Err(StoreError::Integrity(_))));
+    assert!(matches!(
+        pack_reader.get(0x20077),
+        Err(StoreError::Integrity(_))
+    ));
 }
 
 #[test]
@@ -231,7 +271,10 @@ fn live_tail_never_exposes_partial_records() {
             let value = journal_record(seq, 10_000 + seq as u32);
             if seq % 5 == 0 {
                 let encoded = value.encode().unwrap();
-                let mut file = fs::OpenOptions::new().append(true).open(&journal_path).unwrap();
+                let mut file = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&journal_path)
+                    .unwrap();
                 file.write_all(&encoded[..encoded.len() / 2]).unwrap();
                 file.sync_data().unwrap();
                 half_tx.send(seq).unwrap();
@@ -249,14 +292,23 @@ fn live_tail_never_exposes_partial_records() {
         while let Ok(seq) = half_rx.try_recv() {
             let id = 10_000 + seq as u32;
             reader.refresh_now().unwrap();
-            assert!(!reader.has(id), "partial journal record {seq} became visible");
+            assert!(
+                !reader.has(id),
+                "partial journal record {seq} became visible"
+            );
             assert_eq!(reader.get(id).unwrap(), None);
             continue_tx.send(seq).unwrap();
         }
         for event in reader.events_after(next_seq - 1, 8).unwrap() {
             assert_eq!(event.seq, next_seq);
-            let stored = reader.get(event.id).unwrap().expect("journaled before event");
-            assert_eq!(stored.body, vec![event.seq as u8; 100 + event.seq as usize % 7].as_slice());
+            let stored = reader
+                .get(event.id)
+                .unwrap()
+                .expect("journaled before event");
+            assert_eq!(
+                stored.body,
+                vec![event.seq as u8; 100 + event.seq as usize % 7].as_slice()
+            );
             assert_eq!(stored.hash, event.hash);
             next_seq += 1;
         }
@@ -274,7 +326,10 @@ fn live_tail_never_exposes_partial_records() {
         }
     }
     assert_eq!(reader.high_seq(), COUNT);
-    let unsealed: Vec<_> = std::sync::Arc::new(reader).iter_unsealed().unwrap().collect();
+    let unsealed: Vec<_> = std::sync::Arc::new(reader)
+        .iter_unsealed()
+        .unwrap()
+        .collect();
     assert_eq!(unsealed.len(), COUNT as usize);
     assert!(unsealed.into_iter().all(|record| record.is_ok()));
 }
@@ -284,8 +339,10 @@ fn reader_prefers_packs_and_pages_across_event_files() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut manifest) = initialize(temp.path());
     let packed_record = record(0x30001, 1);
-    let packed = PackBuilder::new(3, 1).with_zstd_level(3)
-        .merge(None, [packed_record.clone()], &paths.packs).unwrap();
+    let packed = PackBuilder::new(3, 1)
+        .with_zstd_level(3)
+        .merge(None, [packed_record.clone()], &paths.packs)
+        .unwrap();
     manifest.packs.push(packed.meta);
 
     let mut journal_record = journal_record(1, 0x30001);
@@ -296,13 +353,17 @@ fn reader_prefers_packs_and_pages_across_event_files() {
     manifest.journals.push(journal.meta(false, false).unwrap());
 
     let mut events = EventWriter::create_with_roll(&paths.events, 1, 100).unwrap();
-    events.append_group(&[Event::record(1, &packed_record)], true).unwrap();
+    events
+        .append_group(&[Event::record(1, &packed_record)], true)
+        .unwrap();
     let closed = events.meta(true).unwrap();
     events.roll(2).unwrap();
-    events.append_group(&[
-        Event::record(2, &journal_body),
-        Event::pack_ref(3, 3, 1),
-    ], true).unwrap();
+    events
+        .append_group(
+            &[Event::record(2, &journal_body), Event::pack_ref(3, 3, 1)],
+            true,
+        )
+        .unwrap();
     manifest.events.push(closed);
     manifest.events.push(events.meta(false).unwrap());
     manifest.high_seq = 3;
@@ -310,14 +371,28 @@ fn reader_prefers_packs_and_pages_across_event_files() {
 
     let reader = std::sync::Arc::new(Reader::open(temp.path(), reader_opts()).unwrap());
     assert_eq!(reader.get(0x30001).unwrap(), Some(packed_record.clone()));
-    let pack_records: Vec<_> = reader.iter_pack(3).unwrap().collect::<Result<_, _>>().unwrap();
+    let pack_records: Vec<_> = reader
+        .iter_pack(3)
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
     assert_eq!(pack_records, [packed_record.clone()]);
-    let unsealed: Vec<_> = reader.iter_unsealed().unwrap().collect::<Result<_, _>>().unwrap();
+    let unsealed: Vec<_> = reader
+        .iter_unsealed()
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
     assert_eq!(unsealed, [journal_body.clone()]);
-    assert_eq!(reader.snapshot().pack_and_unsealed(3).unwrap(), [packed_record.clone()]);
+    assert_eq!(
+        reader.snapshot().pack_and_unsealed(3).unwrap(),
+        [packed_record.clone()]
+    );
 
     let first_page = reader.events_after(0, 2).unwrap();
-    assert_eq!(first_page.iter().map(|event| event.seq).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        first_page.iter().map(|event| event.seq).collect::<Vec<_>>(),
+        [1, 2]
+    );
     let second_page = reader.events_after(2, 2).unwrap();
     assert_eq!(second_page, [Event::pack_ref(3, 3, 1)]);
     assert_eq!(reader.high_seq(), 3);
@@ -328,19 +403,27 @@ async fn local_store_chunks_are_bounded_sorted_and_pack_preferred() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut manifest) = initialize(temp.path());
     let packed_records = [record(0x30001, 1), record(0x30003, 3)];
-    let packed = PackBuilder::new(3, 1).with_zstd_level(3)
-        .merge(None, packed_records.clone(), &paths.packs).unwrap();
+    let packed = PackBuilder::new(3, 1)
+        .with_zstd_level(3)
+        .merge(None, packed_records.clone(), &paths.packs)
+        .unwrap();
     manifest.packs.push(packed.meta);
 
     let mut duplicate = journal_record(1, 0x30003);
     duplicate.record.hash = Hash20([2; 20]);
     let journal = JournalWriter::create(&paths.journal, 1, 0).unwrap();
     let mut journal = journal;
-    journal.append_group(&[
-        duplicate,
-        journal_record(2, 0x30002),
-        journal_record(3, 0x30004),
-    ], 0, true).unwrap();
+    journal
+        .append_group(
+            &[
+                duplicate,
+                journal_record(2, 0x30002),
+                journal_record(3, 0x30004),
+            ],
+            0,
+            true,
+        )
+        .unwrap();
     manifest.journals.push(journal.meta(false, false).unwrap());
     manifest.high_seq = 3;
     manifest.commit(temp.path()).unwrap();
@@ -352,17 +435,46 @@ async fn local_store_chunks_are_bounded_sorted_and_pack_preferred() {
         let chunk = store.pack_chunk(3, after_id, 1).await.unwrap();
         assert!(chunk.records.len() <= 1);
         ids.extend(chunk.records.iter().map(|record| record.id.0));
-        let Some(next_id) = chunk.next_id else { break; };
+        let Some(next_id) = chunk.next_id else {
+            break;
+        };
         after_id = Some(next_id);
     }
     assert_eq!(ids, [0x30001, 0x30002, 0x30003, 0x30004]);
-    assert_eq!(store.get(0x30003).await.unwrap().unwrap().body, packed_records[1].body);
+    assert_eq!(
+        store.get(0x30003).await.unwrap().unwrap().body,
+        packed_records[1].body
+    );
 
-    let after = store.pack_chunk(3, Some(0x30002), usize::MAX).await.unwrap();
-    assert_eq!(after.records.iter().map(|record| record.id.0).collect::<Vec<_>>(), [0x30003, 0x30004]);
+    let after = store
+        .pack_chunk(3, Some(0x30002), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        after
+            .records
+            .iter()
+            .map(|record| record.id.0)
+            .collect::<Vec<_>>(),
+        [0x30003, 0x30004]
+    );
     assert_eq!(after.next_id, None);
-    assert!(store.pack_chunk(3, Some(0x30004), 1).await.unwrap().records.is_empty());
-    assert!(store.pack_chunk(0, None, 1).await.unwrap().records.is_empty());
+    assert!(
+        store
+            .pack_chunk(3, Some(0x30004), 1)
+            .await
+            .unwrap()
+            .records
+            .is_empty()
+    );
+    assert!(
+        store
+            .pack_chunk(0, None, 1)
+            .await
+            .unwrap()
+            .records
+            .is_empty()
+    );
 
     let mut after_id = None;
     let mut unsealed_ids = Vec::new();
@@ -370,7 +482,9 @@ async fn local_store_chunks_are_bounded_sorted_and_pack_preferred() {
         let chunk = store.unsealed_chunk(after_id, 1).await.unwrap();
         assert!(chunk.records.len() <= 1);
         unsealed_ids.extend(chunk.records.iter().map(|record| record.id.0));
-        let Some(next_id) = chunk.next_id else { break; };
+        let Some(next_id) = chunk.next_id else {
+            break;
+        };
         after_id = Some(next_id);
     }
     assert_eq!(unsealed_ids, [0x30002, 0x30003, 0x30004]);
@@ -378,15 +492,24 @@ async fn local_store_chunks_are_bounded_sorted_and_pack_preferred() {
     let max_temp = tempfile::tempdir().unwrap();
     let (max_paths, mut max_manifest) = initialize(max_temp.path());
     let max_record = record(u32::MAX, 7);
-    let max_pack = PackBuilder::new(0xffff, 1).with_zstd_level(3)
-        .merge(None, [max_record.clone()], &max_paths.packs).unwrap();
+    let max_pack = PackBuilder::new(0xffff, 1)
+        .with_zstd_level(3)
+        .merge(None, [max_record.clone()], &max_paths.packs)
+        .unwrap();
     max_manifest.packs.push(max_pack.meta);
     max_manifest.commit(max_temp.path()).unwrap();
     let max_store = LocalStore::open(max_temp.path(), reader_opts(), 2, 64).unwrap();
     let max_chunk = max_store.pack_chunk(0xffff, None, 1).await.unwrap();
     assert_eq!(max_chunk.records, [max_record]);
     assert_eq!(max_chunk.next_id, None);
-    assert!(max_store.pack_chunk(0xffff, Some(u32::MAX), 1).await.unwrap().records.is_empty());
+    assert!(
+        max_store
+            .pack_chunk(0xffff, Some(u32::MAX), 1)
+            .await
+            .unwrap()
+            .records
+            .is_empty()
+    );
 }
 
 #[test]
@@ -396,30 +519,45 @@ fn writer_group_commit_and_roll_are_recoverable() {
     let mut journal = JournalWriter::create_with_roll(&paths.journal, 1, 0, 128).unwrap();
     let mut journal_paths = vec![journal.path().to_owned()];
     for seq in 1..=3 {
-        journal.append_group(&[journal_record(seq, 20_000 + seq as u32)], 0, true).unwrap();
+        journal
+            .append_group(&[journal_record(seq, 20_000 + seq as u32)], 0, true)
+            .unwrap();
         if journal.path() != journal_paths.last().unwrap() {
             journal_paths.push(journal.path().to_owned());
         }
     }
     assert!(journal_paths.len() > 1);
-    let recovered: Vec<_> = journal_paths.iter().flat_map(|path| {
-        recover_journal_file(path, false).unwrap().entries.into_iter().map(|entry| entry.seq).collect::<Vec<_>>()
-    }).collect();
+    let recovered: Vec<_> = journal_paths
+        .iter()
+        .flat_map(|path| {
+            recover_journal_file(path, false)
+                .unwrap()
+                .entries
+                .into_iter()
+                .map(|entry| entry.seq)
+                .collect::<Vec<_>>()
+        })
+        .collect();
     assert_eq!(recovered, [1, 2, 3]);
 
     let mut events = EventWriter::create_with_roll(&paths.events, 1, 100).unwrap();
     let mut event_paths = vec![events.path().to_owned()];
     for seq in 1..=3 {
         let value = journal_record(seq, 20_000 + seq as u32);
-        events.append_group(&[Event::record(seq, &value.record)], true).unwrap();
+        events
+            .append_group(&[Event::record(seq, &value.record)], true)
+            .unwrap();
         if events.path() != event_paths.last().unwrap() {
             event_paths.push(events.path().to_owned());
         }
     }
     assert!(event_paths.len() > 1);
-    let recovered: Vec<_> = event_paths.iter().flat_map(|path| {
-        let scan = recover_event_file(path, false).unwrap();
-        (scan.first_seq..scan.next_seq).collect::<Vec<_>>()
-    }).collect();
+    let recovered: Vec<_> = event_paths
+        .iter()
+        .flat_map(|path| {
+            let scan = recover_event_file(path, false).unwrap();
+            (scan.first_seq..scan.next_seq).collect::<Vec<_>>()
+        })
+        .collect();
     assert_eq!(recovered, [1, 2, 3]);
 }

@@ -642,7 +642,12 @@ async fn control_insert(
                 add_to_feed(&mut state, FeedKind::Character, character_id, kill.clone());
             }
             if let Some(corporation_id) = corporation_id {
-                add_to_feed(&mut state, FeedKind::Corporation, corporation_id, kill.clone());
+                add_to_feed(
+                    &mut state,
+                    FeedKind::Corporation,
+                    corporation_id,
+                    kill.clone(),
+                );
             }
         }
         kill

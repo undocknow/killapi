@@ -42,7 +42,9 @@ impl Serialize for KillId {
 
 impl<'de> Deserialize<'de> for KillId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        u32::deserialize(deserializer)?.try_into().map_err(serde::de::Error::custom)
+        u32::deserialize(deserializer)?
+            .try_into()
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -50,7 +52,11 @@ impl TryFrom<u32> for KillId {
     type Error = IdError;
 
     fn try_from(value: u32) -> Result<Self, Self::Error> {
-        if value == 0 { Err(IdError::OutOfRange) } else { Ok(Self(value)) }
+        if value == 0 {
+            Err(IdError::OutOfRange)
+        } else {
+            Ok(Self(value))
+        }
     }
 }
 
@@ -141,11 +147,25 @@ mod tests {
         assert_eq!("1".parse::<KillId>().unwrap().0, 1);
         assert_eq!("00042".parse::<KillId>().unwrap().0, 42);
         assert_eq!("4294967295".parse::<KillId>().unwrap().0, u32::MAX);
-        for invalid in ["0", "4294967296", "", "-1", "+1", " 1", "1 ", "1.0", "0x10", "１２"] {
+        for invalid in [
+            "0",
+            "4294967296",
+            "",
+            "-1",
+            "+1",
+            " 1",
+            "1 ",
+            "1.0",
+            "0x10",
+            "１２",
+        ] {
             assert!(invalid.parse::<KillId>().is_err(), "{invalid}");
         }
         assert_eq!("abc".parse::<KillId>(), Err(IdError::NonDecimal));
-        assert_eq!("999999999999999999999999".parse::<KillId>(), Err(IdError::OutOfRange));
+        assert_eq!(
+            "999999999999999999999999".parse::<KillId>(),
+            Err(IdError::OutOfRange)
+        );
     }
 
     #[test]
@@ -154,7 +174,14 @@ mod tests {
         let hash = Hash20::from_hex(upper).unwrap();
         assert_eq!(hash.to_hex(), upper.to_lowercase());
         assert_eq!(Hash20::from_hex(&hash.to_hex()).unwrap(), hash);
-        for invalid in ["", "00", &"0".repeat(39), &"0".repeat(41), &"g".repeat(40), &"é".repeat(20)] {
+        for invalid in [
+            "",
+            "00",
+            &"0".repeat(39),
+            &"0".repeat(41),
+            &"g".repeat(40),
+            &"é".repeat(20),
+        ] {
             assert!(Hash20::from_hex(invalid).is_err(), "{invalid}");
         }
         assert_eq!(Hash20::from_hex(&"0".repeat(39)), Err(HashError::Length));

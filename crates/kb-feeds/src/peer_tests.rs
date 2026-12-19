@@ -1,13 +1,13 @@
 use crate::config::PeerConfig;
 use crate::enqueue::Enqueuer;
 use crate::peer::PeerFollower;
+use arrow_array::{ArrayRef, FixedSizeBinaryArray, RecordBatch, UInt32Array};
+use arrow_schema::{DataType, Field, Schema};
 use axum::body::Body;
 use axum::extract::Path as AxumPath;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use arrow_array::{ArrayRef, FixedSizeBinaryArray, RecordBatch, UInt32Array};
-use arrow_schema::{DataType, Field, Schema};
 use kb_core::http::{Client as InternalClient, InternalAuth};
 use kb_core::ids::Hash20;
 use kb_core::store::{EventKind, FormatOrigin, IoPool, LocalStore, Record, StoreView};
@@ -87,9 +87,12 @@ impl TestStore {
         ));
         let server = Server::start(store_router(
             writer.clone(),
-            InternalAuth { token: Some(TEST_TOKEN.into()) },
+            InternalAuth {
+                token: Some(TEST_TOKEN.into()),
+            },
             0,
-        )).await;
+        ))
+        .await;
         let url = server.url.clone();
         Self {
             _temp: temp,
@@ -142,12 +145,16 @@ fn dump_parquet(records: Vec<Record>) -> Vec<u8> {
         Field::new("killmail_hash", DataType::FixedSizeBinary(20), false),
         Field::new("fmt", DataType::UInt16, false),
     ]));
-    let ids = Arc::new(UInt32Array::from_iter_values(records.iter().map(|record| record.id.0))) as ArrayRef;
+    let ids = Arc::new(UInt32Array::from_iter_values(
+        records.iter().map(|record| record.id.0),
+    )) as ArrayRef;
     let hashes = Arc::new(
         FixedSizeBinaryArray::try_from_iter(records.iter().map(|record| record.hash.0.to_vec()))
             .unwrap(),
     ) as ArrayRef;
-    let fmts = Arc::new(arrow_array::UInt16Array::from_iter_values(records.iter().map(|record| record.fmt))) as ArrayRef;
+    let fmts = Arc::new(arrow_array::UInt16Array::from_iter_values(
+        records.iter().map(|record| record.fmt),
+    )) as ArrayRef;
     let batch = RecordBatch::try_new(schema.clone(), vec![ids, hashes, fmts]).unwrap();
     let mut bytes = Vec::new();
     let mut writer = ArrowWriter::try_new(&mut bytes, schema, None).unwrap();
@@ -272,17 +279,16 @@ async fn ingest(
     .unwrap();
     let server = Server::start(internal_router(
         ingest.clone(),
-        InternalAuth { token: Some(TEST_TOKEN.into()) },
-    )).await;
+        InternalAuth {
+            token: Some(TEST_TOKEN.into()),
+        },
+    ))
+    .await;
     let workers = kb_ingest::start(&ingest).unwrap();
     (ingest, server, workers)
 }
 
-fn follower(
-    peer_url: &str,
-    ingest_url: &str,
-    state_path: std::path::PathBuf,
-) -> Arc<PeerFollower> {
+fn follower(peer_url: &str, ingest_url: &str, state_path: std::path::PathBuf) -> Arc<PeerFollower> {
     let enqueuer = Arc::new(Enqueuer::new(
         InternalClient::with_token(ingest_url, Some(TEST_TOKEN.into())).unwrap(),
         "kb-feeds-peer-tests/1",
@@ -315,14 +321,23 @@ async fn live_antientropy_and_store_reset_use_two_real_stores_and_one_esi() {
     let esi_server = Server::start(esi.router()).await;
     let ingest_temp = tempfile::tempdir().unwrap();
     let (ingest, ingest_server, workers) = ingest(&b, &esi_server.url, &ingest_temp).await;
-    let follower = follower(&a_server.url, &ingest_server.url, ingest_temp.path().join("peer.json"));
+    let follower = follower(
+        &a_server.url,
+        &ingest_server.url,
+        ingest_temp.path().join("peer.json"),
+    );
 
     // First run starts after the current head and never replays history live.
     follower.run_cycle().await.unwrap();
     assert_eq!(follower.state().await.next_seq, 1);
 
     let first = esi.insert(1);
-    a.append(1, Hash20::from_hex(&first.hash).unwrap(), first.body.clone()).await;
+    a.append(
+        1,
+        Hash20::from_hex(&first.hash).unwrap(),
+        first.body.clone(),
+    )
+    .await;
     follower.run_cycle().await.unwrap();
     let b_local = b.local.clone();
     wait_for(|| {
@@ -338,10 +353,18 @@ async fn live_antientropy_and_store_reset_use_two_real_stores_and_one_esi() {
 
     // This id is absent from the follower's live path but present in a sealed pack.
     let second = esi.insert(2);
-    a.append(2, Hash20::from_hex(&second.hash).unwrap(), second.body.clone()).await;
+    a.append(
+        2,
+        Hash20::from_hex(&second.hash).unwrap(),
+        second.body.clone(),
+    )
+    .await;
     a.writer.seal_now().await.unwrap();
     let high = a.local.high_seq().await.unwrap();
-    follower.update_state(|state| state.next_seq = high + 1).await.unwrap();
+    follower
+        .update_state(|state| state.next_seq = high + 1)
+        .await
+        .unwrap();
     follower.anti_entropy().await.unwrap();
     wait_for(|| {
         let b = b.local.clone();
@@ -381,8 +404,15 @@ async fn twenty_bad_peer_hashes_suspend_the_peer() {
     let esi_server = Server::start(esi.router()).await;
     let ingest_temp = tempfile::tempdir().unwrap();
     let (ingest, ingest_server, workers) = ingest(&b, &esi_server.url, &ingest_temp).await;
-    let follower = follower(&a_server.url, &ingest_server.url, ingest_temp.path().join("peer.json"));
-    follower.update_state(|state| state.next_seq = 1).await.unwrap();
+    let follower = follower(
+        &a_server.url,
+        &ingest_server.url,
+        ingest_temp.path().join("peer.json"),
+    );
+    follower
+        .update_state(|state| state.next_seq = 1)
+        .await
+        .unwrap();
 
     for id in 1..=20 {
         let kill = esi.insert(id);
@@ -430,11 +460,19 @@ async fn live_loop_retries_and_enqueues_peer_name_in_chunks() {
     let a = TestStore::new().await;
     let store_id = Arc::new(Mutex::new(a.local.status().await.unwrap().store_id));
     let a_server = peer_server(a.local.clone(), store_id).await;
-    let follower = follower(&a_server.url, &ingest.url, tempfile::tempdir().unwrap().path().join("peer.json"));
-    follower.update_state(|state| state.next_seq = 1).await.unwrap();
+    let follower = follower(
+        &a_server.url,
+        &ingest.url,
+        tempfile::tempdir().unwrap().path().join("peer.json"),
+    );
+    follower
+        .update_state(|state| state.next_seq = 1)
+        .await
+        .unwrap();
     for id in 1..=501 {
         let hash = Hash20::from_hex(&format!("{id:040x}")).unwrap();
-        a.append(id, hash, format!("{{\"killmail_id\":{id}}}").into_bytes()).await;
+        a.append(id, hash, format!("{{\"killmail_id\":{id}}}").into_bytes())
+            .await;
     }
     follower.run_cycle().await.unwrap();
     assert_eq!(requests.load(Ordering::SeqCst), 501);

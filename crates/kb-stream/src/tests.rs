@@ -6,7 +6,11 @@ use axum::{
 };
 use bytes::Bytes;
 use http_body_util::BodyExt;
-use kb_core::{extract::Extractor, ids::Hash20, store::{FormatOrigin, Record, RemoteState}};
+use kb_core::{
+    extract::Extractor,
+    ids::Hash20,
+    store::{FormatOrigin, Record, RemoteState},
+};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use std::sync::Mutex;
 use tower::ServiceExt;
@@ -30,7 +34,12 @@ impl MockStore {
                 events: Vec::new(),
                 records: HashMap::new(),
                 high: 0,
-                format: FormatInfo::new(1, "esi-killmail", Some("2020-01-01".into()), FormatOrigin::Esi),
+                format: FormatInfo::new(
+                    1,
+                    "esi-killmail",
+                    Some("2020-01-01".into()),
+                    FormatOrigin::Esi,
+                ),
             })),
         }
     }
@@ -45,7 +54,11 @@ impl MockStore {
     }
 
     fn insert_record(&self, record: Record) {
-        self.state.lock().unwrap().records.insert(record.id.0, record);
+        self.state
+            .lock()
+            .unwrap()
+            .records
+            .insert(record.id.0, record);
     }
 
     fn push(&self, record: Record, seq: u64) -> Event {
@@ -87,7 +100,10 @@ impl StoreView for MockStore {
     }
 
     async fn status(&self) -> Result<RemoteState, StoreError> {
-        Ok(RemoteState { high_seq: self.high_seq().await?, ..RemoteState::default() })
+        Ok(RemoteState {
+            high_seq: self.high_seq().await?,
+            ..RemoteState::default()
+        })
     }
 
     async fn format(&self, id: u16) -> Result<Option<FormatInfo>, StoreError> {
@@ -149,7 +165,10 @@ async fn request(app: &Router, uri: &str, headers: &[(&str, &str)]) -> Response 
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
-    app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap()
+    app.clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
 }
 
 async fn next(body: &mut Body) -> Bytes {
@@ -174,7 +193,8 @@ fn event_json(frame: &[u8]) -> serde_json::Value {
     let start = frame
         .windows(6)
         .position(|window| window == b"data: ")
-        .expect("event data") + 6;
+        .expect("event data")
+        + 6;
     let end = frame[start..]
         .windows(2)
         .position(|window| window == b"\n\n")
@@ -204,12 +224,20 @@ async fn reconnect_with_last_event_id_is_ordered_without_duplicates() {
     assert_eq!(event_json(&next_event(&mut first).await)["seq"], 2);
     drop(first);
 
-    let mut resumed = request(&app, "/v1/stream", &[("last-event-id", "1"), ("x-real-ip", "192.0.2.2")])
-        .await
-        .into_body();
+    let mut resumed = request(
+        &app,
+        "/v1/stream",
+        &[("last-event-id", "1"), ("x-real-ip", "192.0.2.2")],
+    )
+    .await
+    .into_body();
     assert_eq!(next(&mut resumed).await.len(), 2_048);
     assert_eq!(event_json(&next_event(&mut resumed).await)["seq"], 2);
-    assert!(tokio::time::timeout(std::time::Duration::from_millis(50), next(&mut resumed)).await.is_err());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), next(&mut resumed))
+            .await
+            .is_err()
+    );
     running.shutdown().await;
 }
 
@@ -235,7 +263,11 @@ async fn filters_use_role_and_match_brute_force() {
                     Role::Victim => victim == 10,
                     Role::Attacker => attacker == 10,
                 };
-                assert_eq!(filter.matches(&view), brute_force, "role={role:?} victim={victim} attacker={attacker}");
+                assert_eq!(
+                    filter.matches(&view),
+                    brute_force,
+                    "role={role:?} victim={victim} attacker={attacker}"
+                );
             }
         }
     }
@@ -244,16 +276,24 @@ async fn filters_use_role_and_match_brute_force() {
     let service = make_service(store.clone(), config());
     let running = service.start();
     let app = router(service.clone());
-    let mut body = request(&app, "/v1/stream?character=10&role=victim", &[("x-real-ip", "192.0.2.1")])
-        .await
-        .into_body();
+    let mut body = request(
+        &app,
+        "/v1/stream?character=10&role=victim",
+        &[("x-real-ip", "192.0.2.1")],
+    )
+    .await
+    .into_body();
     next(&mut body).await;
     let event = store.push(record(1, 10, 20, 300, 1_800_000_000), 1);
     service.publish(event).await.unwrap();
     let event = store.push(record(2, 20, 10, 300, 1_800_000_000), 2);
     service.publish(event).await.unwrap();
     assert_eq!(event_json(&next_event(&mut body).await)["seq"], 1);
-    assert!(tokio::time::timeout(std::time::Duration::from_millis(50), next(&mut body)).await.is_err());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), next(&mut body))
+            .await
+            .is_err()
+    );
     running.shutdown().await;
 }
 
@@ -263,9 +303,13 @@ async fn body_include_keeps_raw_json_and_summary_is_shared() {
     let service = make_service(store.clone(), config());
     let running = service.start();
     let app = router(service.clone());
-    let mut body = request(&app, "/v1/stream?include=summary,body", &[("x-real-ip", "192.0.2.1")])
-        .await
-        .into_body();
+    let mut body = request(
+        &app,
+        "/v1/stream?include=summary,body",
+        &[("x-real-ip", "192.0.2.1")],
+    )
+    .await
+    .into_body();
     next(&mut body).await;
     let event = store.push(record(1, 10, 20, 300, 1_800_000_000), 1);
     service.publish(event).await.unwrap();
@@ -343,7 +387,9 @@ async fn heartbeat_and_max_lifetime_are_server_driven() {
     let service = make_service(store, stream_config);
     let running = service.start();
     let app = router(service);
-    let mut body = request(&app, "/v1/stream", &[("x-real-ip", "192.0.2.1")]).await.into_body();
+    let mut body = request(&app, "/v1/stream", &[("x-real-ip", "192.0.2.1")])
+        .await
+        .into_body();
     next(&mut body).await;
     tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(next(&mut body).await, HEARTBEAT);
@@ -364,15 +410,29 @@ async fn per_ip_global_and_body_caps_are_independent() {
     let app = router(service.clone());
     let mut bodies = Vec::new();
     for _ in 0..2 {
-        bodies.push(request(&app, "/v1/stream", &[("x-real-ip", "192.0.2.1")]).await.into_body());
+        bodies.push(
+            request(&app, "/v1/stream", &[("x-real-ip", "192.0.2.1")])
+                .await
+                .into_body(),
+        );
     }
     let limited = request(&app, "/v1/stream", &[("x-real-ip", "192.0.2.1")]).await;
     assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(limited.headers().get("retry-after").unwrap(), "1");
-    let other = request(&app, "/v1/stream?include=body", &[("x-forwarded-for", "192.0.2.2, 10.0.0.1")]).await;
+    let other = request(
+        &app,
+        "/v1/stream?include=body",
+        &[("x-forwarded-for", "192.0.2.2, 10.0.0.1")],
+    )
+    .await;
     assert_eq!(other.status(), StatusCode::OK);
     bodies.push(other.into_body());
-    let body_limited = request(&app, "/v1/stream?include=body", &[("x-real-ip", "192.0.2.3")]).await;
+    let body_limited = request(
+        &app,
+        "/v1/stream?include=body",
+        &[("x-real-ip", "192.0.2.3")],
+    )
+    .await;
     assert_eq!(body_limited.status(), StatusCode::TOO_MANY_REQUESTS);
     drop(bodies);
     running.shutdown().await;
@@ -383,7 +443,9 @@ async fn per_ip_global_and_body_caps_are_independent() {
     let global_service = make_service(store, stream_config);
     let running = global_service.start();
     let app = router(global_service);
-    let first = request(&app, "/v1/stream", &[("x-real-ip", "192.0.2.1")]).await.into_body();
+    let first = request(&app, "/v1/stream", &[("x-real-ip", "192.0.2.1")])
+        .await
+        .into_body();
     let second = request(&app, "/v1/stream", &[("x-real-ip", "192.0.2.2")]).await;
     assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
     drop(first);
@@ -401,7 +463,10 @@ async fn old_since_is_gone_with_search_pointer() {
     let response = request(&app, "/v1/stream?since=0", &[]).await;
     assert_eq!(response.status(), StatusCode::GONE);
     let json = response.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&json).unwrap()["error"], "gone");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&json).unwrap()["error"],
+        "gone"
+    );
     assert!(String::from_utf8_lossy(&json).contains("/v1/search/killmails?after_id=0"));
 }
 
@@ -415,23 +480,47 @@ async fn feed_boundaries_and_ndjson_are_exact() {
     let app = router(service);
     let response = request(&app, "/v1/feed/batches/0", &[]).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers().get("cache-control").unwrap(), "public, max-age=31536000, immutable");
+    assert_eq!(
+        response.headers().get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()).collect();
+    let lines: Vec<&[u8]> = bytes
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .collect();
     assert_eq!(lines.len(), 2);
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(lines[0]).unwrap()["seq"], 1);
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(lines[1]).unwrap()["killmail_hash"], Hash20([2; 20]).to_hex());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(lines[0]).unwrap()["seq"],
+        1
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(lines[1]).unwrap()["killmail_hash"],
+        Hash20([2; 20]).to_hex()
+    );
 
     store.set_high(98);
     let response = request(&app, "/v1/feed/batches/0", &[]).await;
-    assert_eq!(response.headers().get("cache-control").unwrap(), "public, max-age=1");
+    assert_eq!(
+        response.headers().get("cache-control").unwrap(),
+        "public, max-age=1"
+    );
     let response = request(&app, "/v1/feed/batches/100", &[]).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let response = request(&app, "/v1/feed/batches/1", &[]).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let response = request(&app, "/v1/feed/head", &[]).await;
-    assert_eq!(response.headers().get("cache-control").unwrap(), "public, max-age=1");
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()["batch_size"], 100);
+    assert_eq!(
+        response.headers().get("cache-control").unwrap(),
+        "public, max-age=1"
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(
+            &response.into_body().collect().await.unwrap().to_bytes()
+        )
+        .unwrap()["batch_size"],
+        100
+    );
 }
 
 #[tokio::test]
@@ -442,7 +531,9 @@ async fn slow_client_gets_lagged_and_can_resume() {
     let service = make_service(store.clone(), stream_config);
     let running = service.start();
     let app = router(service.clone());
-    let mut body = request(&app, "/v1/stream", &[("x-real-ip", "192.0.2.1")]).await.into_body();
+    let mut body = request(&app, "/v1/stream", &[("x-real-ip", "192.0.2.1")])
+        .await
+        .into_body();
     next(&mut body).await;
     let mut events = Vec::new();
     for seq in 1..=3_u64 {

@@ -987,6 +987,9 @@ fn eft_text(dims: &Dims, record: &CompatRecord) -> String {
         };
         lines.push(String::new());
         for item in items {
+            if dims.type_hierarchy(item.type_id as u32).1 == 8 {
+                continue;
+            }
             for _ in 0..item.quantity {
                 lines.push(item.name.as_deref().unwrap_or("Unknown").to_owned());
             }
@@ -2432,7 +2435,9 @@ mod tests {
         assert_eq!(editor["shipTypeId"], 587);
         assert_eq!(editor["modules"][0]["charge_type_id"], 101);
         assert_eq!(editor["drones"][0]["type_id"], 102);
-        assert!(eft_text(&dims, &record).starts_with("[Rifter, Killmail #42]"));
+        let eft = eft_text(&dims, &record);
+        assert!(eft.starts_with("[Rifter, Killmail #42]"));
+        assert!(!eft.contains("Charge"));
     }
 
     #[test]

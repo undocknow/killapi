@@ -84,8 +84,14 @@ pub struct Etl {
 
 #[derive(Clone, Debug)]
 pub enum TokenKind {
-    Bulk { pack: u32, generation: u32, after_id: Option<u32> },
-    Unsealed { after_id: Option<u32> },
+    Bulk {
+        pack: u32,
+        generation: u32,
+        after_id: Option<u32>,
+    },
+    Unsealed {
+        after_id: Option<u32>,
+    },
     Follow,
 }
 
@@ -237,7 +243,12 @@ impl Etl {
                 async move {
                     let mut after_id = None;
                     loop {
-                        let chunk = match self.store.view.pack_chunk(pack.pack, after_id, BULK_CHUNK_BYTES).await {
+                        let chunk = match self
+                            .store
+                            .view
+                            .pack_chunk(pack.pack, after_id, BULK_CHUNK_BYTES)
+                            .await
+                        {
                             Ok(chunk) => chunk,
                             Err(StoreError::Remote { status: 404, .. }) => break,
                             Err(error) => return Err(error.into()),
@@ -254,7 +265,9 @@ impl Etl {
                             None,
                         )
                         .await?;
-                        let Some(next_id) = next_id else { break; };
+                        let Some(next_id) = next_id else {
+                            break;
+                        };
                         after_id = Some(next_id);
                     }
                     Ok::<(), anyhow::Error>(())
@@ -269,7 +282,11 @@ impl Etl {
         if !state.unsealed_done {
             let mut after_id = None;
             loop {
-                let chunk = self.store.view.unsealed_chunk(after_id, BULK_CHUNK_BYTES).await?;
+                let chunk = self
+                    .store
+                    .view
+                    .unsealed_chunk(after_id, BULK_CHUNK_BYTES)
+                    .await?;
                 let next_id = chunk.next_id;
                 self.process_records(
                     chunk.records.into_iter().map(|record| (s0, record)),
@@ -278,7 +295,9 @@ impl Etl {
                     None,
                 )
                 .await?;
-                let Some(next_id) = next_id else { break; };
+                let Some(next_id) = next_id else {
+                    break;
+                };
                 after_id = Some(next_id);
             }
             state.unsealed_done = true;
@@ -354,13 +373,21 @@ impl Etl {
         let kills: Vec<_> = batch.kills().cloned().collect();
         for table in [Table::Attackers, Table::Items, Table::Kills] {
             let token = match token {
-                TokenKind::Bulk { pack, generation, after_id } => {
+                TokenKind::Bulk {
+                    pack,
+                    generation,
+                    after_id,
+                } => {
                     let token = bulk_token(EXTRACTOR_VERSION, *pack, *generation, batch.bucket.key);
-                    after_id.map_or(token.clone(), |after_id| format!("{token}-after-{after_id}"))
+                    after_id.map_or(token.clone(), |after_id| {
+                        format!("{token}-after-{after_id}")
+                    })
                 }
                 TokenKind::Unsealed { after_id } => {
                     let token = unsealed_token(EXTRACTOR_VERSION, batch.bucket.key);
-                    after_id.map_or(token.clone(), |after_id| format!("{token}-after-{after_id}"))
+                    after_id.map_or(token.clone(), |after_id| {
+                        format!("{token}-after-{after_id}")
+                    })
                 }
                 TokenKind::Follow => follow_token(
                     EXTRACTOR_VERSION,
@@ -431,7 +458,11 @@ impl Etl {
                     }
                     let mut after_id = None;
                     loop {
-                        let chunk = self.store.view.pack_chunk(event.id, after_id, BULK_CHUNK_BYTES).await?;
+                        let chunk = self
+                            .store
+                            .view
+                            .pack_chunk(event.id, after_id, BULK_CHUNK_BYTES)
+                            .await?;
                         let next_id = chunk.next_id;
                         self.process_records(
                             chunk.records.into_iter().map(|record| (event.seq, record)),
@@ -440,7 +471,9 @@ impl Etl {
                             crash_after,
                         )
                         .await?;
-                        let Some(next_id) = next_id else { break; };
+                        let Some(next_id) = next_id else {
+                            break;
+                        };
                         after_id = Some(next_id);
                     }
                 }
@@ -620,7 +653,10 @@ mod tests {
     use crate::grouping::month_bucket;
     use async_trait::async_trait;
     use bytes::Bytes;
-    use kb_core::{ids::Hash20, store::{Event, RemoteState}};
+    use kb_core::{
+        ids::Hash20,
+        store::{Event, RemoteState},
+    };
     use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use std::sync::Mutex;
 
@@ -633,15 +669,28 @@ mod tests {
     #[async_trait]
     impl StoreView for DelayedStore {
         async fn has(&self, id: u32) -> Result<bool, StoreError> {
-            Ok(self.record.lock().unwrap().as_ref().is_some_and(|record| record.id.0 == id))
+            Ok(self
+                .record
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|record| record.id.0 == id))
         }
 
         async fn get(&self, id: u32) -> Result<Option<Record>, StoreError> {
-            Ok(self.record.lock().unwrap().as_ref().filter(|record| record.id.0 == id).cloned())
+            Ok(self
+                .record
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|record| record.id.0 == id)
+                .cloned())
         }
 
         async fn events_after(&self, seq: u64, limit: usize) -> Result<Vec<Event>, StoreError> {
-            Ok((limit > 0 && self.event.seq > seq).then(|| vec![self.event.clone()]).unwrap_or_default())
+            Ok((limit > 0 && self.event.seq > seq)
+                .then(|| vec![self.event.clone()])
+                .unwrap_or_default())
         }
 
         async fn high_seq(&self) -> Result<u64, StoreError> {
@@ -649,16 +698,21 @@ mod tests {
         }
 
         async fn status(&self) -> Result<RemoteState, StoreError> {
-            Ok(RemoteState { high_seq: self.event.seq, ..RemoteState::default() })
+            Ok(RemoteState {
+                high_seq: self.event.seq,
+                ..RemoteState::default()
+            })
         }
 
         async fn format(&self, id: u16) -> Result<Option<FormatInfo>, StoreError> {
-            Ok((id == 1).then(|| FormatInfo::new(
-                1,
-                "esi-killmail",
-                Some("2020-01-01".into()),
-                kb_core::store::FormatOrigin::Esi,
-            )))
+            Ok((id == 1).then(|| {
+                FormatInfo::new(
+                    1,
+                    "esi-killmail",
+                    Some("2020-01-01".into()),
+                    kb_core::store::FormatOrigin::Esi,
+                )
+            }))
         }
 
         async fn iter_pack(&self, _pack_no: u32) -> Result<Vec<Record>, StoreError> {
@@ -718,7 +772,10 @@ mod tests {
         let client = clickhouse::Client::default().with_mock(&mock);
         let etl = Etl::new(
             config,
-            OpenedStore { view: Arc::new(store.clone()), local: None },
+            OpenedStore {
+                view: Arc::new(store.clone()),
+                local: None,
+            },
             client,
             Arc::new(Dims::default()),
         )
@@ -731,7 +788,10 @@ mod tests {
         mock.add(clickhouse::test::handlers::provide(Vec::<EmptyId>::new()));
         let attackers = mock.add(clickhouse::test::handlers::record::<crate::rows::AttackerRow>());
         let kills = mock.add(clickhouse::test::handlers::record::<crate::rows::KillRow>());
-        assert_eq!(etl.follow_once(0, &etl.tables, None).await.unwrap(), Some(1));
+        assert_eq!(
+            etl.follow_once(0, &etl.tables, None).await.unwrap(),
+            Some(1)
+        );
         assert_eq!(missing_count(&snapshotter), 0);
         let attackers: Vec<_> = attackers.collect().await;
         assert_eq!(attackers.len(), 1);

@@ -46,11 +46,7 @@ impl Enqueuer {
         self.enqueue_with_peer(source, None, items).await
     }
 
-    pub(crate) async fn enqueue_peer(
-        &self,
-        peer: &str,
-        items: &[Pair],
-    ) -> Result<(), FeedError> {
+    pub(crate) async fn enqueue_peer(&self, peer: &str, items: &[Pair]) -> Result<(), FeedError> {
         self.enqueue_with_peer("peer", Some(peer), items).await
     }
 

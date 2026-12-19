@@ -267,9 +267,19 @@ async fn large_month_anti_join_crosses_chunk_and_form_limits() {
     reset(&client).await;
     let (temp, store, records) = store_fixture_with_count(3_000);
     let root = temp.path().join("store");
-    let chunk = store.view.pack_chunk(0, None, 16 * 1024 * 1024).await.unwrap();
+    let chunk = store
+        .view
+        .pack_chunk(0, None, 16 * 1024 * 1024)
+        .await
+        .unwrap();
     assert_eq!(chunk.records.len(), records.len());
-    let etl = Etl::new(config(&temp, &root), store, client, Arc::new(Dims::default())).unwrap();
+    let etl = Etl::new(
+        config(&temp, &root),
+        store,
+        client,
+        Arc::new(Dims::default()),
+    )
+    .unwrap();
     assert_eq!(etl.bulk(&etl.tables).await.unwrap(), 3_000);
     assert_eq!(etl.count("kb.kills").await.unwrap(), records.len() as u64);
     assert_eq!(etl.follow_from(0, &etl.tables).await.unwrap(), 3_000);

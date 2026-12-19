@@ -100,7 +100,8 @@ impl DayIndex {
                 bytes.extend_from_slice(&range.max_id.to_le_bytes());
             }
             let hours_path = Self::hours_path(path);
-            let temporary = hours_path.with_extension(format!("hours.bin.{}.tmp", std::process::id()));
+            let temporary =
+                hours_path.with_extension(format!("hours.bin.{}.tmp", std::process::id()));
             {
                 let mut file = fs::File::create(&temporary)?;
                 file.write_all(&bytes)?;

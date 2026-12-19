@@ -107,17 +107,28 @@ async fn dump_lists_sealed_packs_and_writes_expected_parquet() {
         &mut fixture.store,
         [
             (first, 0x11, valid_body(first)),
-            (second, 0x22, Bytes::from(format!("{{\"killmail_id\":{second}}}"))),
+            (
+                second,
+                0x22,
+                Bytes::from(format!("{{\"killmail_id\":{second}}}")),
+            ),
         ],
     );
     let app = fixture.app();
 
     let response = call(&app, request("/v1/dump/manifest.json")).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "public, max-age=60");
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "public, max-age=60"
+    );
     let manifest: Value = serde_json::from_slice(&body(response).await).unwrap();
     assert!(manifest["shards"].as_array().unwrap().is_empty());
-    assert!(manifest["store_id"].as_str().is_some_and(|id| !id.is_empty()));
+    assert!(
+        manifest["store_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+    );
     assert_eq!(manifest["schema"], 1);
 
     fixture.store.seal_now().unwrap();
@@ -165,19 +176,31 @@ async fn dump_lists_sealed_packs_and_writes_expected_parquet() {
     let batch = &batches[0];
     let expected = fixture.local.iter_pack(1).await.unwrap();
     assert_eq!(batch.num_rows(), expected.len());
-    let ids = batch.column(0).as_any().downcast_ref::<UInt32Array>().unwrap();
+    let ids = batch
+        .column(0)
+        .as_any()
+        .downcast_ref::<UInt32Array>()
+        .unwrap();
     let hashes = batch
         .column(1)
         .as_any()
         .downcast_ref::<FixedSizeBinaryArray>()
         .unwrap();
-    let fmts = batch.column(2).as_any().downcast_ref::<UInt16Array>().unwrap();
+    let fmts = batch
+        .column(2)
+        .as_any()
+        .downcast_ref::<UInt16Array>()
+        .unwrap();
     let times = batch
         .column(3)
         .as_any()
         .downcast_ref::<TimestampSecondArray>()
         .unwrap();
-    let systems = batch.column(4).as_any().downcast_ref::<UInt32Array>().unwrap();
+    let systems = batch
+        .column(4)
+        .as_any()
+        .downcast_ref::<UInt32Array>()
+        .unwrap();
     for (index, record) in expected.iter().enumerate() {
         assert_eq!(ids.value(index), record.id.0);
         assert_eq!(hashes.value(index), record.hash.0);
@@ -263,7 +286,10 @@ async fn concurrent_first_requests_generate_a_shard_once() {
     for handle in handles {
         let response = handle.await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
         assert!(!body(response).await.is_empty());
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);

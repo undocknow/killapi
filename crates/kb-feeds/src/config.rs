@@ -200,8 +200,12 @@ impl Config {
             if peer.name.trim().is_empty() {
                 anyhow::bail!("peer name must not be blank");
             }
-            if peer.name != peer.name.trim() || peer.name.contains('/') || peer.name.contains('\\') {
-                anyhow::bail!("peer name {:?} must be trimmed and contain no path separators", peer.name);
+            if peer.name != peer.name.trim() || peer.name.contains('/') || peer.name.contains('\\')
+            {
+                anyhow::bail!(
+                    "peer name {:?} must be trimmed and contain no path separators",
+                    peer.name
+                );
             }
             if !peer_names.insert(peer.name.as_str()) {
                 anyhow::bail!("duplicate peer {:?}", peer.name);

@@ -143,7 +143,11 @@ impl PeerFollower {
         let status = self.json::<Status>("/v1/status").await?;
         let previous = self.state().await;
         let changed = !previous.store_id.is_empty() && previous.store_id != status.store_id;
-        let new_head = if changed { Some(self.head().await?) } else { None };
+        let new_head = if changed {
+            Some(self.head().await?)
+        } else {
+            None
+        };
         if previous.store_id != status.store_id {
             self.update_state(|state| {
                 state.store_id = status.store_id;
@@ -384,15 +388,21 @@ mod tests {
         ]));
         let ids = Arc::new(UInt32Array::from(vec![1, 2])) as ArrayRef;
         let hashes = Arc::new(
-            FixedSizeBinaryArray::try_from_iter([vec![0x11; 20], vec![0x22; 20]].into_iter()).unwrap(),
+            FixedSizeBinaryArray::try_from_iter([vec![0x11; 20], vec![0x22; 20]].into_iter())
+                .unwrap(),
         ) as ArrayRef;
         let fmts = Arc::new(arrow_array::UInt16Array::from(vec![1, 1])) as ArrayRef;
-        let batch = arrow_array::RecordBatch::try_new(schema.clone(), vec![hashes, fmts, ids]).unwrap();
+        let batch =
+            arrow_array::RecordBatch::try_new(schema.clone(), vec![hashes, fmts, ids]).unwrap();
         let mut bytes = Vec::new();
         let mut writer = ArrowWriter::try_new(
             &mut bytes,
             schema,
-            Some(WriterProperties::builder().set_compression(Compression::UNCOMPRESSED).build()),
+            Some(
+                WriterProperties::builder()
+                    .set_compression(Compression::UNCOMPRESSED)
+                    .build(),
+            ),
         )
         .unwrap();
         writer.write(&batch).unwrap();

@@ -9,9 +9,9 @@ mod state;
 mod supervisor;
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod peer_tests;
+#[cfg(test)]
+mod tests;
 
 use crate::adapter::{FeedAdapter, SourceKind};
 use crate::enqueue::Enqueuer;

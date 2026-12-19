@@ -314,7 +314,6 @@ async fn batch_get(
     batch_records(state, ids).await
 }
 
-
 async fn batch(
     State(state): State<AppState>,
     payload: Result<Json<BatchRequest>, axum::extract::rejection::JsonRejection>,

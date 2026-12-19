@@ -328,9 +328,7 @@ impl Killmail {
     fn with_record(row: KillRow, store: Arc<dyn StoreView>, record: Option<Record>) -> Self {
         let mut item = Self::new(row, store);
         item.record_hash = record.as_ref().map(|record| record.hash);
-        item.record
-            .set(record)
-            .expect("new killmail record cache");
+        item.record.set(record).expect("new killmail record cache");
         item
     }
 
