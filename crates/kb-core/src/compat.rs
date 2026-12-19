@@ -205,6 +205,7 @@ impl CompatBuilder {
             "killmail_time".into(),
             rfc3339_millis(record.extracted.time).into(),
         );
+        object.insert("zkb".into(), serde_json::to_value(&record.zkb)?);
         Ok(value)
     }
 }
@@ -512,6 +513,8 @@ mod tests {
             .unwrap();
         assert_eq!(esi["killmail_hash"], record.zkb.hash);
         assert_eq!(esi["killmail_time"], "2020-01-02T03:04:05.000Z");
+        assert_eq!(esi["zkb"]["totalValue"], record.zkb.total_value);
+        assert_eq!(esi["zkb"]["attackerCount"], 1);
     }
 
     #[test]
