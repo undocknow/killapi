@@ -45,11 +45,17 @@ impl Default for Config {
 
 impl Config {
     pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.listen.0.is_empty(), "at least one listener is required");
+        anyhow::ensure!(
+            !self.listen.0.is_empty(),
+            "at least one listener is required"
+        );
         anyhow::ensure!(self.max_batch_ids > 0, "max_batch_ids must be nonzero");
         anyhow::ensure!(self.io_threads > 0, "io_threads must be nonzero");
         anyhow::ensure!(self.io_queue > 0, "io_queue must be nonzero");
-        anyhow::ensure!(self.dump_gen_concurrency > 0, "dump_gen_concurrency must be nonzero");
+        anyhow::ensure!(
+            self.dump_gen_concurrency > 0,
+            "dump_gen_concurrency must be nonzero"
+        );
         anyhow::ensure!(
             self.store_view.starts_with("file:")
                 || self.store_view.starts_with("unix:")

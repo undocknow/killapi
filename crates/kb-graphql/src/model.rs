@@ -6,6 +6,7 @@ use async_graphql::{
     Result, Scalar, ScalarType, Schema, SimpleObject, Subscription, Value,
 };
 use clickhouse::Client;
+use kb_core::ids::Hash20;
 use kb_core::store::{EventKind, Record, StoreView};
 use kb_core::time::{parse_esi_time, rfc3339};
 use serde::Deserialize;
@@ -230,6 +231,7 @@ pub struct Killmail {
     pub row: KillRow,
     store: Arc<dyn StoreView>,
     record: Arc<OnceCell<Option<Record>>>,
+    record_hash: Option<Hash20>,
 }
 
 #[derive(Clone, Debug, SimpleObject)]
@@ -319,7 +321,17 @@ impl Killmail {
             row,
             store,
             record: Arc::new(OnceCell::new()),
+            record_hash: None,
         }
+    }
+
+    fn with_record(row: KillRow, store: Arc<dyn StoreView>, record: Option<Record>) -> Self {
+        let mut item = Self::new(row, store);
+        item.record_hash = record.as_ref().map(|record| record.hash);
+        item.record
+            .set(record)
+            .expect("new killmail record cache");
+        item
     }
 
     async fn store_record(&self) -> Result<Option<Record>> {
@@ -352,6 +364,9 @@ impl Killmail {
     }
 
     async fn hash(&self) -> Result<String> {
+        if let Some(hash) = self.record_hash {
+            return Ok(hash.to_hex());
+        }
         self.store_record()
             .await?
             .map(|record| record.hash.to_hex())
@@ -476,10 +491,26 @@ impl QueryRoot {
         let order = order.unwrap_or(Order::Desc);
         let query = compile_killmails(filter.as_ref(), first, after, order, self.max_window_days)?;
         let rows = self.rows(query).await?;
+        let ids = rows
+            .iter()
+            .map(|row| {
+                row.get("killmail_id")
+                    .and_then(JsonValue::as_u64)
+                    .and_then(|id| u32::try_from(id).ok())
+                    .ok_or_else(|| Error::new("ClickHouse returned an invalid killmail_id"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let records = self
+            .store
+            .get_many(&ids)
+            .await
+            .map_err(|error| Error::new(error.to_string()))?;
         let mut items = rows
             .into_iter()
-            .map(|row| {
-                serde_json::from_value(row).map(|row| Killmail::new(row, self.store.clone()))
+            .zip(records)
+            .map(|(row, record)| {
+                serde_json::from_value(row)
+                    .map(|row| Killmail::with_record(row, self.store.clone(), record))
             })
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(json_error)?;

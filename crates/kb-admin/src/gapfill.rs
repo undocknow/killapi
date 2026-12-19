@@ -6,9 +6,9 @@ use kb_core::{
     ids::{Hash20, KillId},
     store::{LocalStore, ReaderOpts, RemoteStore, StoreView},
 };
-use reqwest::header::USER_AGENT;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use reqwest::header::USER_AGENT;
 use serde::Serialize;
 use std::{collections::BTreeMap, path::PathBuf, str::FromStr, sync::Arc, time::Duration};
 
@@ -191,10 +191,8 @@ pub async fn run(options: GapfillOptions) -> Result<serde_json::Value> {
 
 fn parquet_pairs(bytes: &[u8]) -> Result<Vec<Pair>> {
     let builder = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::copy_from_slice(bytes))?;
-    let projection = ProjectionMask::leaves(
-        builder.metadata().file_metadata().schema_descr(),
-        [0, 1],
-    );
+    let projection =
+        ProjectionMask::leaves(builder.metadata().file_metadata().schema_descr(), [0, 1]);
     let reader = builder.with_projection(projection).build()?;
     let mut pairs = Vec::new();
     for batch in reader {

@@ -4,11 +4,11 @@ use arrow_array::{
 };
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use axum::{
+    Json,
     body::Body,
     extract::{Path, State},
     http::{HeaderValue, header},
     response::{IntoResponse, Response},
-    Json,
 };
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use kb_core::{
@@ -113,11 +113,10 @@ impl DumpState {
         pack: PackMeta,
         formats: Vec<FormatInfo>,
     ) -> DumpResult {
-        let _permit = self
-            .semaphore
-            .acquire()
-            .await
-            .map_err(|error| DumpError::Message(format!("dump generation semaphore: {error}")))?;
+        let _permit =
+            self.semaphore.acquire().await.map_err(|error| {
+                DumpError::Message(format!("dump generation semaphore: {error}"))
+            })?;
         let path = self.shard_path(pack.n, pack.generation);
         if path.is_file() {
             return Ok(Arc::new(ShardFile { path }));
@@ -179,10 +178,7 @@ pub async fn manifest(State(state): State<AppState>) -> Result<Response, ApiErro
                 min_id: pack.min_id,
                 max_id: pack.max_id,
                 bytes,
-                url: format!(
-                    "/v1/dump/ids/{}",
-                    shard_filename(pack.n, pack.generation)
-                ),
+                url: format!("/v1/dump/ids/{}", shard_filename(pack.n, pack.generation)),
             }
         })
         .collect();
@@ -241,9 +237,7 @@ fn dump_error(error: DumpError) -> ApiError {
     match error {
         DumpError::Store(error) => api_store_error(error),
         DumpError::Message(message) => ApiError::internal(message),
-        DumpError::Timeout => {
-            ApiError::unavailable("dump shard generation is still running", 5)
-        }
+        DumpError::Timeout => ApiError::unavailable("dump shard generation is still running", 5),
     }
 }
 
@@ -345,10 +339,7 @@ fn write_parquet_file(
     let arrays: Vec<ArrayRef> = vec![
         Arc::new(UInt32Array::from(ids)),
         Arc::new(
-            FixedSizeBinaryArray::try_from_sparse_iter_with_size(
-                hashes.into_iter().map(Some),
-                20,
-            )
+            FixedSizeBinaryArray::try_from_sparse_iter_with_size(hashes.into_iter().map(Some), 20)
                 .map_err(|error| DumpError::Message(format!("build dump hashes: {error}")))?,
         ),
         Arc::new(UInt16Array::from(fmts)),

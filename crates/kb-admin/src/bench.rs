@@ -1,7 +1,10 @@
 use anyhow::{Context, Result, bail};
 use bytes::{Bytes, BytesMut};
 use futures_util::{Stream, StreamExt, stream::FuturesUnordered};
-use kb_core::{http::Client, store::{Reader, ReaderOpts}};
+use kb_core::{
+    http::Client,
+    store::{Reader, ReaderOpts},
+};
 use rand::{Rng, seq::SliceRandom};
 use serde::Serialize;
 use std::{
@@ -10,7 +13,10 @@ use std::{
     net::Ipv4Addr,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, OnceLock, atomic::{AtomicUsize, Ordering}},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -82,14 +88,16 @@ pub fn run(options: LookupOptions) -> Result<serde_json::Value> {
     } else {
         options.data_dir.join("store")
     };
-    let reader = Arc::new(Reader::open(
-        &root,
-        ReaderOpts {
-            block_cache_bytes: options.block_cache_bytes,
-            ..ReaderOpts::default()
-        },
-    )
-    .with_context(|| format!("open store {}", root.display()))?);
+    let reader = Arc::new(
+        Reader::open(
+            &root,
+            ReaderOpts {
+                block_cache_bytes: options.block_cache_bytes,
+                ..ReaderOpts::default()
+            },
+        )
+        .with_context(|| format!("open store {}", root.display()))?,
+    );
     let state = reader.snapshot().state()?;
     if state.max_id == 0 {
         bail!("store contains no killmail ids")
@@ -260,7 +268,10 @@ fn parse_sse_block(bytes: Bytes) -> SseBlock {
 }
 
 fn take_sse_block(buffer: &mut BytesMut) -> Option<SseBlock> {
-    let position = buffer.as_ref().windows(2).position(|window| window == b"\n\n")?;
+    let position = buffer
+        .as_ref()
+        .windows(2)
+        .position(|window| window == b"\n\n")?;
     let block = buffer.split_to(position + 2).freeze();
     Some(parse_sse_block(block))
 }
@@ -288,7 +299,12 @@ struct HttpBody<S> {
 
 impl<S: AsyncRead + Unpin> HttpBody<S> {
     fn new(stream: S) -> Self {
-        Self { stream, raw: BytesMut::with_capacity(4_096), chunked: false, eof: false }
+        Self {
+            stream,
+            raw: BytesMut::with_capacity(4_096),
+            chunked: false,
+            eof: false,
+        }
     }
 
     async fn read_more(&mut self) -> Result<bool, io::Error> {
@@ -311,15 +327,25 @@ impl<S: AsyncRead + Unpin> HttpBody<S> {
                     .next()
                     .and_then(|line| line.split_whitespace().nth(1))
                     .and_then(|value| value.parse::<u16>().ok())
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP status"))?;
-                self.chunked = text.lines().any(|line| line.eq_ignore_ascii_case("transfer-encoding: chunked"));
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP status")
+                    })?;
+                self.chunked = text
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("transfer-encoding: chunked"));
                 return Ok(status);
             }
             if self.raw.len() > 65_536 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "HTTP headers are too large"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "HTTP headers are too large",
+                ));
             }
             if !self.read_more().await? {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "HTTP headers ended early"));
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "HTTP headers ended early",
+                ));
             }
         }
     }
@@ -341,20 +367,28 @@ impl<S: AsyncRead + Unpin> HttpBody<S> {
                     .ok()
                     .and_then(|line| line.split(';').next())
                     .and_then(|line| usize::from_str_radix(line, 16).ok())
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP chunk size"))?;
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP chunk size")
+                    })?;
                 if size == 0 {
                     self.eof = true;
                     return Ok(None);
                 }
                 while self.raw.len() < size + 2 {
                     if !self.read_more().await? {
-                        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "HTTP chunk ended early"));
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "HTTP chunk ended early",
+                        ));
                     }
                 }
                 let chunk = self.raw.split_to(size).freeze();
                 let end = self.raw.split_to(2);
                 if &end[..] != b"\r\n" {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP chunk ending"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid HTTP chunk ending",
+                    ));
                 }
                 return Ok(Some(chunk));
             }
@@ -391,7 +425,11 @@ impl SseReader {
             let stream = match UnixStream::connect(path).await {
                 Ok(stream) => stream,
                 Err(error) => {
-                    let kind = if error.kind() == io::ErrorKind::ConnectionRefused { FailureKind::ConnectRefused } else { FailureKind::Other };
+                    let kind = if error.kind() == io::ErrorKind::ConnectionRefused {
+                        FailureKind::ConnectRefused
+                    } else {
+                        FailureKind::Other
+                    };
                     return Err(ConnectionFailure::new(index, kind, format!("{error:?}")));
                 }
             };
@@ -401,7 +439,11 @@ impl SseReader {
             let stream = match TcpStream::connect(address.trim_end_matches('/')).await {
                 Ok(stream) => stream,
                 Err(error) => {
-                    let kind = if error.kind() == io::ErrorKind::ConnectionRefused { FailureKind::ConnectRefused } else { FailureKind::Other };
+                    let kind = if error.kind() == io::ErrorKind::ConnectionRefused {
+                        FailureKind::ConnectRefused
+                    } else {
+                        FailureKind::Other
+                    };
                     return Err(ConnectionFailure::new(index, kind, format!("{error:?}")));
                 }
             };
@@ -430,13 +472,22 @@ where
     let request = format!(
         "GET /v1/stream HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\nX-Real-IP: {ip}\r\nConnection: close\r\n\r\n"
     );
-    stream.write_all(request.as_bytes()).await.map_err(|error| ConnectionFailure::new(index, FailureKind::Other, error.to_string()))?;
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|error| ConnectionFailure::new(index, FailureKind::Other, error.to_string()))?;
     let mut body = HttpBody::new(Box::new(stream) as Box<dyn AsyncRead + Unpin + Send>);
-    let status = body.read_headers().await.map_err(|error| ConnectionFailure::new(index, FailureKind::Other, error.to_string()))?;
+    let status = body
+        .read_headers()
+        .await
+        .map_err(|error| ConnectionFailure::new(index, FailureKind::Other, error.to_string()))?;
     Ok((SseReader::Http(body), status))
 }
 
-async fn next_sse_block(stream: &mut SseReader, buffer: &mut BytesMut) -> Result<Option<SseBlock>, SseReadError> {
+async fn next_sse_block(
+    stream: &mut SseReader,
+    buffer: &mut BytesMut,
+) -> Result<Option<SseBlock>, SseReadError> {
     loop {
         if let Some(block) = take_sse_block(buffer) {
             return Ok(Some(block));
@@ -524,7 +575,11 @@ async fn run_sse_connection(
             FailureKind::Other
         };
         mark_ready(&ready, &ready_notify);
-        return Err(ConnectionFailure::new(index, kind, format!("HTTP {status}")));
+        return Err(ConnectionFailure::new(
+            index,
+            kind,
+            format!("HTTP {status}"),
+        ));
     }
     mark_ready(&ready, &ready_notify);
     start.notified().await;
@@ -547,27 +602,50 @@ async fn run_sse_connection(
             .await
             {
                 Ok(result) => result.map_err(|error| read_failure(index, events, error))?,
-                Err(_) => return Err(ConnectionFailure::new(index, FailureKind::ReadTimeout, "timed out waiting for SSE")),
+                Err(_) => {
+                    return Err(ConnectionFailure::new(
+                        index,
+                        FailureKind::ReadTimeout,
+                        "timed out waiting for SSE",
+                    ));
+                }
             }
         };
         let Some(block) = block else {
-            let kind = if events == 0 { FailureKind::BeforeFirstEvent } else { FailureKind::Other };
-            return Err(ConnectionFailure::new(index, kind, format!("closed after {events} events")));
+            let kind = if events == 0 {
+                FailureKind::BeforeFirstEvent
+            } else {
+                FailureKind::Other
+            };
+            return Err(ConnectionFailure::new(
+                index,
+                kind,
+                format!("closed after {events} events"),
+            ));
         };
         if block.heartbeat {
             heartbeats += 1;
             continue;
         }
         if block.event == SseEvent::Lagged {
-            return Err(ConnectionFailure::new(index, FailureKind::Lagged, "server sent event: lagged"));
+            return Err(ConnectionFailure::new(
+                index,
+                FailureKind::Lagged,
+                "server sent event: lagged",
+            ));
         }
         if block.event != SseEvent::Killmail {
             continue;
         }
-        let seq = parse_event_seq(&block.data)
-            .ok_or_else(|| ConnectionFailure::new(index, FailureKind::Other, "event has no valid seq"))?;
+        let seq = parse_event_seq(&block.data).ok_or_else(|| {
+            ConnectionFailure::new(index, FailureKind::Other, "event has no valid seq")
+        })?;
         if last_seq.is_some_and(|previous| seq <= previous) {
-            return Err(ConnectionFailure::new(index, FailureKind::Other, format!("duplicate or out-of-order seq {seq}")));
+            return Err(ConnectionFailure::new(
+                index,
+                FailureKind::Other,
+                format!("duplicate or out-of-order seq {seq}"),
+            ));
         }
         last_seq = Some(seq);
         events += 1;
@@ -579,7 +657,10 @@ async fn run_sse_connection(
             latency_failure = Some(ConnectionFailure::new(
                 index,
                 FailureKind::Other,
-                format!("event {events} latency {latency:.3} ms exceeded {} ms", options.max_event_latency_ms),
+                format!(
+                    "event {events} latency {latency:.3} ms exceeded {} ms",
+                    options.max_event_latency_ms
+                ),
             ));
         }
     }
@@ -588,15 +669,25 @@ async fn run_sse_connection(
         failure.max_event_latency_ms = max_event_latency_ms;
         Err(failure)
     } else {
-        Ok(SseConnection { heartbeats, max_event_latency_ms })
+        Ok(SseConnection {
+            heartbeats,
+            max_event_latency_ms,
+        })
     }
 }
 
 fn read_rss(pid: u32) -> Result<u64> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status"))
         .with_context(|| format!("read RSS for pid {pid}"))?;
-    let line = status.lines().find(|line| line.starts_with("VmRSS:")).context("VmRSS is absent")?;
-    let kib = line.split_whitespace().nth(1).context("VmRSS value is absent")?.parse::<u64>()?;
+    let line = status
+        .lines()
+        .find(|line| line.starts_with("VmRSS:"))
+        .context("VmRSS is absent")?;
+    let kib = line
+        .split_whitespace()
+        .nth(1)
+        .context("VmRSS value is absent")?
+        .parse::<u64>()?;
     Ok(kib * 1024)
 }
 
@@ -622,7 +713,16 @@ pub async fn run_sse(options: SseOptions) -> Result<serde_json::Value> {
         let start = Arc::clone(&start);
         let start_time = Arc::clone(&start_time);
         tasks.push(tokio::spawn(async move {
-            run_sse_connection(client, index, &options, ready, ready_notify, start, start_time).await
+            run_sse_connection(
+                client,
+                index,
+                &options,
+                ready,
+                ready_notify,
+                start,
+                start_time,
+            )
+            .await
         }));
     }
     let coordinator = tokio::spawn({
@@ -671,14 +771,18 @@ pub async fn run_sse(options: SseOptions) -> Result<serde_json::Value> {
                 max_latencies.push(Duration::from_secs_f64(error.max_event_latency_ms / 1000.0));
                 let kind = error.kind.as_str();
                 *failure_buckets.entry(kind).or_insert(0) += 1;
-                representative_errors.entry(kind).or_insert_with(|| error.message.clone());
+                representative_errors
+                    .entry(kind)
+                    .or_insert_with(|| error.message.clone());
                 if errors.len() < 20 {
                     errors.push(error.message);
                 }
             }
             Err(error) => {
                 failed += 1;
-                *failure_buckets.entry(FailureKind::Other.as_str()).or_insert(0) += 1;
+                *failure_buckets
+                    .entry(FailureKind::Other.as_str())
+                    .or_insert(0) += 1;
                 representative_errors
                     .entry(FailureKind::Other.as_str())
                     .or_insert_with(|| error.to_string());
@@ -727,11 +831,16 @@ mod tests {
     fn sse_parser_handles_comments_data_and_crlf() {
         let block = parse_sse_block(Bytes::from_static(b": hb\n\n"));
         assert!(block.heartbeat);
-        let block = parse_sse_block(Bytes::from_static(b"event: killmail\r\ndata: {\"seq\":7}\r\n"));
+        let block = parse_sse_block(Bytes::from_static(
+            b"event: killmail\r\ndata: {\"seq\":7}\r\n",
+        ));
         assert_eq!(block.event, SseEvent::Killmail);
         assert_eq!(&block.data[..], b"{\"seq\":7}");
         assert_eq!(parse_event_seq(&block.data), Some(7));
-        assert_eq!(parse_event_seq(b"{\"seq\":18446744073709551615}"), Some(u64::MAX));
+        assert_eq!(
+            parse_event_seq(b"{\"seq\":18446744073709551615}"),
+            Some(u64::MAX)
+        );
         assert_eq!(parse_event_seq(b"{\"seq\":18446744073709551616}"), None);
     }
 
