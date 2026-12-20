@@ -17,13 +17,14 @@ use axum::{
 };
 use bytes::{Bytes, BytesMut};
 use kb_core::{
-    compat::CompatBuilder,
+    compat::{CompatBuilder, Space, make_zkb},
     dims::Dims,
     extract::{Extracted, ExtractorRegistry},
     http::{
         ApiError, CacheControl, metrics_recorder, open_cors, serve_all, serve_metrics,
         shutdown_signal,
     },
+    prices::PriceHistory,
     store::{
         Event, EventKind, FormatInfo, LocalStore, ReaderOpts, RemoteStore, StoreError, StoreView,
     },
@@ -230,14 +231,16 @@ struct EventBuilder {
     store: Arc<dyn StoreView>,
     dims: Dims,
     extractors: ExtractorRegistry,
+    prices: PriceHistory,
 }
 
 impl EventBuilder {
-    fn new(store: Arc<dyn StoreView>, dims: Dims) -> Self {
+    fn new(store: Arc<dyn StoreView>, dims: Dims, prices: PriceHistory) -> Self {
         Self {
             store,
             dims,
             extractors: ExtractorRegistry::new(),
+            prices,
         }
     }
 
@@ -275,9 +278,18 @@ impl EventBuilder {
         });
         let extracted =
             body.and_then(|body| self.extractors.extract(&format, body, &self.dims).ok());
-        let summary = extracted
-            .as_ref()
-            .map(|extracted| KillmailSummary::from_extracted(extracted, event.hash, event.fmt));
+        let summary = extracted.as_ref().map(|extracted| {
+            let mut summary = KillmailSummary::from_extracted(extracted, event.hash, event.fmt);
+            let space = Space::classify(&self.dims, extracted.system, extracted.region);
+            summary.total_value = Some(make_zkb(
+                &self.dims,
+                &self.prices,
+                &record,
+                extracted,
+                space,
+            ).total_value);
+            summary
+        });
         let filter = extracted
             .as_ref()
             .map(FilterView::from_extracted)
@@ -1029,8 +1041,13 @@ impl StreamService {
                 }
             })
             .collect();
-        let builder = Arc::new(EventBuilder::new(Arc::clone(&store), Dims::default()));
-        let compat = CompatBuilder::new(Arc::new(Dims::default()));
+        let prices = PriceHistory::new(config.data_dir.join("prices"));
+        let builder = Arc::new(EventBuilder::new(
+            Arc::clone(&store),
+            Dims::default(),
+            prices.clone(),
+        ));
+        let compat = CompatBuilder::with_prices(Arc::new(Dims::default()), prices);
         let counters = Arc::new(StreamCounters::default());
         Self {
             inner: Arc::new(Inner {
@@ -1064,10 +1081,14 @@ impl StreamService {
             .builder = Arc::new(EventBuilder::new(
             Arc::clone(&service.inner.store),
             dims.clone(),
+            PriceHistory::new(service.inner.config.data_dir.join("prices")),
         ));
         Arc::get_mut(&mut service.inner)
             .expect("new service has one owner")
-            .compat = CompatBuilder::new(Arc::new(dims));
+            .compat = CompatBuilder::with_prices(
+            Arc::new(dims),
+            PriceHistory::new(service.inner.config.data_dir.join("prices")),
+        );
         service
     }
 
