@@ -964,7 +964,7 @@ fn aggregate_clickhouse_body(sql: &str) -> String {
     {
         return r#"{"total":42,"latest":1700000000}"#.to_owned();
     }
-    if sql.contains("sum(losses) AS ships_lost") {
+    if sql.contains("countIf(is_loss) AS ships_lost") {
         return r#"{"ships_destroyed":3,"ships_lost":1,"isk_destroyed":300.5,"isk_lost":50.0,"latest":1700000000}"#.to_owned();
     }
     if sql.contains("AS killmail_id") && sql.contains("LIMIT 10") {
@@ -1116,7 +1116,7 @@ async fn aggregate_routes_use_clickhouse_and_preserve_shapes() {
     assert!(
         captured
             .iter()
-            .any(|body| body.contains("sum(losses) AS ships_lost"))
+            .any(|body| body.contains("countIf(is_loss) AS ships_lost"))
     );
     assert!(
         captured
@@ -1127,7 +1127,7 @@ async fn aggregate_routes_use_clickhouse_and_preserve_shapes() {
     assert!(
         captured
             .iter()
-            .filter(|body| body.contains("sum(losses) AS ships_lost"))
+            .filter(|body| body.contains("countIf(is_loss) AS ships_lost"))
             .all(|body| body.contains("{p0:UInt64}"))
     );
 }
