@@ -782,6 +782,39 @@ mod tests {
         {
             return r#"{"total":4,"latest":1700000000}"#.to_owned();
         }
+        if sql.contains("ARRAY JOIN") && sql.contains("kb.kills AS k") {
+            return [
+                r#"{"list":"ships","entity_id":587,"hits":4}"#,
+                r#"{"list":"ships","entity_id":588,"hits":3}"#,
+                r#"{"list":"ships","entity_id":589,"hits":2}"#,
+                r#"{"list":"ships","entity_id":590,"hits":1}"#,
+                r#"{"list":"shipGroups","entity_id":25,"hits":4}"#,
+                r#"{"list":"systems","entity_id":30000142,"hits":4}"#,
+                r#"{"list":"regions","entity_id":10000002,"hits":4}"#,
+                r#"{"list":"victimCharacter","entity_id":10,"hits":2}"#,
+                r#"{"list":"victimCharacter","entity_id":11,"hits":1}"#,
+                r#"{"list":"victimCharacter","entity_id":12,"hits":1}"#,
+                r#"{"list":"victimCharacter","entity_id":13,"hits":1}"#,
+                r#"{"list":"victimCorp","entity_id":1,"hits":4}"#,
+                r#"{"list":"victimAlliance","entity_id":1,"hits":4}"#,
+                r#"{"list":"victimFaction","entity_id":1,"hits":4}"#,
+                r#"{"list":"finalBlowWeapon","entity_id":1,"hits":4}"#,
+            ]
+            .join("\n");
+        }
+        if sql.contains("ARRAY JOIN") && sql.contains("kb.attackers AS a") {
+            return [
+                r#"{"list":"killerCharacter","entity_id":100,"hits":3}"#,
+                r#"{"list":"killerCharacter","entity_id":101,"hits":1}"#,
+                r#"{"list":"killerCharacter","entity_id":102,"hits":1}"#,
+                r#"{"list":"killerCharacter","entity_id":103,"hits":1}"#,
+                r#"{"list":"killerShip","entity_id":588,"hits":4}"#,
+                r#"{"list":"killerCorp","entity_id":1,"hits":4}"#,
+                r#"{"list":"killerAlliance","entity_id":1,"hits":4}"#,
+                r#"{"list":"killerFaction","entity_id":1,"hits":4}"#,
+            ]
+            .join("\n");
+        }
         if sql.contains("a.character_id AS entity_id") {
             return [
                 r#"{"entity_id":100,"hits":3}"#,

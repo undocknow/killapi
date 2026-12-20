@@ -80,11 +80,9 @@ impl Analytics {
             top_value_fut,
             async {
                 let mut results = Vec::with_capacity(queries.lists.len());
-                for chunk in queries.lists.chunks(3) {
+                for chunk in queries.lists.chunks(2) {
                     let batch = futures_util::future::join_all(chunk.iter().map(
-                        |(list, query)| async move {
-                            Ok::<_, ApiError>((*list, self.rows(query).await?))
-                        },
+                        |(_, query)| async move { self.rows(query).await },
                     ))
                     .await;
                     results.extend(batch);
@@ -101,15 +99,13 @@ impl Analytics {
         let latest = field_u64(total_row, "latest")?.min(u64::from(u32::MAX)) as u32;
         let mut lists = BTreeMap::new();
         for result in list_results {
-            let (list, rows) = result?;
-            let mut entries = Vec::with_capacity(rows.len());
-            for row in rows {
-                entries.push((
+            for row in result? {
+                let list = field_str(&row, "list")?.to_owned();
+                lists.entry(list).or_insert_with(Vec::new).push((
                     field_u64(&row, "entity_id")?,
                     field_u64(&row, "hits")?,
                 ));
             }
-            lists.insert(list.to_owned(), entries);
         }
         let top_value = top_value_rows
             .into_iter()
@@ -413,41 +409,43 @@ pub(crate) fn topk_queries(from: u32, to: u32, k: u32) -> TopkQueries {
     );
     let totals = builder_copy(&builder).finish(totals_sql);
     let limit = builder.u32(k);
-    let victim_lists: [(&'static str, &str, Option<&str>); 9] = [
-        ("ships", "k.victim_ship_type_id", None),
-        ("shipGroups", "k.victim_ship_group_id", None),
-        ("systems", "k.solar_system_id", None),
-        ("regions", "k.region_id", None),
-        ("victimCharacter", "k.victim_character_id", Some("k.victim_character_id != 0")),
-        ("victimCorp", "k.victim_corporation_id", Some("k.victim_corporation_id != 0")),
-        ("victimAlliance", "k.victim_alliance_id", Some("k.victim_alliance_id != 0")),
-        ("victimFaction", "k.victim_faction_id", Some("k.victim_faction_id != 0")),
-        ("finalBlowWeapon", "k.fb_weapon_type_id", Some("k.fb_weapon_type_id != 0")),
+    let victim_lists = [
+        ("ships", "k.victim_ship_type_id"),
+        ("shipGroups", "k.victim_ship_group_id"),
+        ("systems", "k.solar_system_id"),
+        ("regions", "k.region_id"),
+        ("victimCharacter", "k.victim_character_id"),
+        ("victimCorp", "k.victim_corporation_id"),
+        ("victimAlliance", "k.victim_alliance_id"),
+        ("victimFaction", "k.victim_faction_id"),
+        ("finalBlowWeapon", "k.fb_weapon_type_id"),
     ];
     let attacker_window = time_filter(&mut builder, "a.killmail_time", from, to);
-    let attacker_lists: [(&'static str, &str); 5] = [
+    let attacker_lists = [
         ("killerCharacter", "a.character_id"),
         ("killerShip", "a.ship_type_id"),
         ("killerCorp", "a.corporation_id"),
         ("killerAlliance", "a.alliance_id"),
         ("killerFaction", "a.faction_id"),
     ];
-    let mut lists = Vec::with_capacity(14);
-    for (list, column, extra) in victim_lists {
-        let filter = extra.map_or_else(|| window.clone(), |extra| format!("{window} AND {extra}"));
+    let mut lists = Vec::with_capacity(2);
+    let columns: Vec<(&str, &[(&str, &str)], &str, &str)> = vec![
+        ("victim", &victim_lists, "kb.kills AS k", window.as_str()),
+        ("attacker", &attacker_lists, "kb.attackers AS a", attacker_window.as_str()),
+    ];
+    for (group, columns, table, column_window) in columns {
+        let values = columns
+            .iter()
+            .map(|(list, column)| format!("('{list}', toUInt64({column}))"))
+            .collect::<Vec<_>>()
+            .join(", ");
         let sql = format!(
-            "SELECT {column} AS entity_id, count() AS hits FROM kb.kills AS k \
-             WHERE {filter} GROUP BY entity_id ORDER BY hits DESC, entity_id ASC LIMIT {limit}"
+            "SELECT list, entity_id, count() AS hits FROM ( \
+             SELECT list, entity_id FROM {table} ARRAY JOIN [{values}] AS (list, entity_id) \
+             WHERE {column_window} AND entity_id != 0) \
+             GROUP BY list, entity_id ORDER BY list ASC, hits DESC, entity_id ASC LIMIT {limit} BY list"
         );
-        lists.push((list, builder_copy(&builder).finish(sql)));
-    }
-    for (list, column) in attacker_lists {
-        let sql = format!(
-            "SELECT {column} AS entity_id, count() AS hits FROM kb.attackers AS a \
-             WHERE {attacker_window} AND {column} != 0 GROUP BY entity_id \
-             ORDER BY hits DESC, entity_id ASC LIMIT {limit}"
-        );
-        lists.push((list, builder_copy(&builder).finish(sql)));
+        lists.push((group, builder_copy(&builder).finish(sql)));
     }
     let top_value_sql = format!(
         "SELECT k.killmail_id AS killID, coalesce(k.value_total, 0.0) AS value, \
@@ -841,31 +839,22 @@ mod tests {
             queries.totals.params[0].value.serialize_for_test(),
             "2023-11-14 22:13:20"
         );
-        let lists: Vec<_> = queries.lists.iter().map(|(name, _)| *name).collect();
+        assert_eq!(queries.lists.len(), 2);
+        let combined = queries.lists.iter().map(|(_, query)| query.sql.as_str()).collect::<Vec<_>>().join("\n");
         for name in [
-            "ships",
-            "shipGroups",
-            "systems",
-            "regions",
-            "victimCharacter",
-            "victimCorp",
-            "victimAlliance",
-            "victimFaction",
-            "finalBlowWeapon",
-            "killerCharacter",
-            "killerShip",
-            "killerCorp",
-            "killerAlliance",
-            "killerFaction",
+            "ships", "shipGroups", "systems", "regions", "victimCharacter",
+            "victimCorp", "victimAlliance", "victimFaction", "finalBlowWeapon",
+            "killerCharacter", "killerShip", "killerCorp", "killerAlliance", "killerFaction",
         ] {
-            assert!(lists.contains(&name), "missing {name}");
+            assert!(combined.contains(&format!("('{name}', toUInt64(")), "missing {name}");
         }
         for (_, query) in &queries.lists {
-            assert!(query.sql.contains("ORDER BY hits DESC, entity_id ASC"));
-            assert!(query.sql.contains("LIMIT"));
+            assert!(query.sql.contains("ARRAY JOIN"));
+            assert!(query.sql.contains("ORDER BY list ASC, hits DESC, entity_id ASC"));
+            assert!(query.sql.contains("LIMIT {p2:UInt32} BY list"));
         }
-        let killer = &queries.lists.iter().find(|(name, _)| *name == "killerShip").unwrap().1;
-        assert!(killer.sql.contains("FROM kb.attackers AS a"));
+        let killer = &queries.lists.iter().find(|(name, _)| *name == "attacker").unwrap().1;
+        assert!(killer.sql.contains("kb.attackers AS a"));
         assert!(killer.sql.contains("a.killmail_time"));
         assert!(queries.top_value.sql.contains("AS killID"));
         assert!(
