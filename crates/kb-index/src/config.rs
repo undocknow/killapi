@@ -34,7 +34,7 @@ impl Default for Config {
             clickhouse_url: "http://127.0.0.1:8123".into(),
             clickhouse_user: "kb_graphql".into(),
             clickhouse_password_env: "KB_CH_API_PASSWORD".into(),
-            clickhouse_timeout_ms: 9_000,
+            clickhouse_timeout_ms: 25_000,
             listen: Listeners(vec![
                 "unix:/run/killapi/index.sock"
                     .parse()

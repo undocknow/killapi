@@ -29,7 +29,7 @@ use std::{
 };
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_millis(250);
-const RANKING_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const RANKING_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const AGGREGATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn route_timeout(path: &str) -> Duration {

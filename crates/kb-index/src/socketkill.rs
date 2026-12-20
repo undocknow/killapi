@@ -508,7 +508,10 @@ async fn top_window(
 ) -> Result<Value, ApiError> {
     let window = resolve_top_window(query, anchor)?;
     let cache_key = format!("{}:{}:{}", window.label, window.from, k);
-    if let Some((key, created, value)) = state.topk_cache.lock().await.as_ref() {
+    // Keep the cache lock through the scan so concurrent cold requests for the same key
+    // share one ClickHouse batch instead of queueing duplicate scans behind the gate.
+    let mut cache = state.topk_cache.lock().await;
+    if let Some((key, created, value)) = cache.as_ref() {
         if key == &cache_key && created.elapsed().as_secs() < 30 {
             return Ok(value.clone());
         }
@@ -568,7 +571,7 @@ async fn top_window(
         body.insert((*key).into(), Value::Array(ranked_rows(rows, k, key, &dims)));
     }
     let value = Value::Object(body);
-    *state.topk_cache.lock().await = Some((cache_key, std::time::Instant::now(), value.clone()));
+    *cache = Some((cache_key, std::time::Instant::now(), value.clone()));
     Ok(value)
 }
 
