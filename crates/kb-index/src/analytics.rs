@@ -115,6 +115,9 @@ impl Analytics {
                     value: field_f64(&row, "value")?,
                     ship_id: field_u64(&row, "shipID")?,
                     ship_group_id: field_u64(&row, "shipGroupID")?,
+                    victim_character_id: field_u64(&row, "victimCharacterID")?,
+                    victim_corporation_id: field_u64(&row, "victimCorporationID")?,
+                    victim_alliance_id: field_u64(&row, "victimAllianceID")?,
                     system_id: field_u64(&row, "systemID")?,
                     time: field_u64(&row, "time")?.min(u64::from(u32::MAX)) as u32,
                 })
@@ -256,6 +259,9 @@ pub(crate) struct TopValueRow {
     pub(crate) value: f64,
     pub(crate) ship_id: u64,
     pub(crate) ship_group_id: u64,
+    pub(crate) victim_character_id: u64,
+    pub(crate) victim_corporation_id: u64,
+    pub(crate) victim_alliance_id: u64,
     pub(crate) system_id: u64,
     pub(crate) time: u32,
 }
@@ -450,7 +456,9 @@ pub(crate) fn topk_queries(from: u32, to: u32, k: u32) -> TopkQueries {
     let top_value_sql = format!(
         "SELECT k.killmail_id AS killID, coalesce(k.value_total, 0.0) AS value, \
          k.victim_ship_type_id AS shipID, k.victim_ship_group_id AS shipGroupID, \
-         k.solar_system_id AS systemID, toUnixTimestamp(k.killmail_time) AS time \
+         k.victim_character_id AS victimCharacterID, k.victim_corporation_id AS victimCorporationID, \
+         k.victim_alliance_id AS victimAllianceID, k.solar_system_id AS systemID, \
+         toUnixTimestamp(k.killmail_time) AS time \
          FROM kb.kills AS k WHERE {window} ORDER BY value DESC, killID DESC LIMIT {limit}"
     );
     let top_value = builder.finish(top_value_sql);

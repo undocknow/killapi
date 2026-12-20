@@ -534,6 +534,9 @@ async fn top_window(
             json!({
                 "killID": row.kill_id, "value": row.value,
                 "shipID": row.ship_id, "shipName": ship_name, "victimName": Value::Null,
+                "victimCharacterID": row.victim_character_id,
+                "victimCorporationID": row.victim_corporation_id,
+                "victimAllianceID": row.victim_alliance_id,
                 "shipGroupID": row.ship_group_id,
                 "shipGroupName": group.map(|group| group.name),
                 "category": group.and_then(|group| dims.category_name(group.category_id)),
@@ -883,10 +886,10 @@ mod tests {
         }
         if sql.contains("AS killID") {
             return [
-                r#"{"killID":4,"value":100.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
-                r#"{"killID":3,"value":50.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
-                r#"{"killID":2,"value":50.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
-                r#"{"killID":1,"value":10.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
+                r#"{"killID":4,"value":100.0,"shipID":587,"shipGroupID":25,"victimCharacterID":10,"victimCorporationID":1,"victimAllianceID":1,"systemID":30000142,"time":1700000000}"#,
+                r#"{"killID":3,"value":50.0,"shipID":587,"shipGroupID":25,"victimCharacterID":11,"victimCorporationID":1,"victimAllianceID":1,"systemID":30000142,"time":1700000000}"#,
+                r#"{"killID":2,"value":50.0,"shipID":587,"shipGroupID":25,"victimCharacterID":12,"victimCorporationID":1,"victimAllianceID":1,"systemID":30000142,"time":1700000000}"#,
+                r#"{"killID":1,"value":10.0,"shipID":587,"shipGroupID":25,"victimCharacterID":13,"victimCorporationID":1,"victimAllianceID":1,"systemID":30000142,"time":1700000000}"#,
             ]
             .join("\n");
         }
