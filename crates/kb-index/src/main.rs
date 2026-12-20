@@ -59,7 +59,7 @@ async fn main() -> ExitCode {
         Command::Rebuild => {
             async {
                 let store = open_store(&config)?;
-                let etl = Etl::open(config.clone(), store, load_dims(&config)?)?;
+                let etl = Etl::open(config.clone(), store, load_dims(&config)?).await?;
                 etl.bulk().await
             }
             .await

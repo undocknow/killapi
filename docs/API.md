@@ -161,7 +161,7 @@ Optional summary fields are omitted when absent. `next` is the last killmail ID 
 curl "$BASE_URL/v1/search/killmails?character=42&limit=50&order=desc&before_id=$NEXT"
 ```
 
-Search responses are cacheable for 15 seconds. `GET /v1/search/status` reports `extractor`, `docs`, `cursor_seq`, `lag_events`, and `segments`; use `lag_events` to distinguish raw-store freshness from index freshness.
+Search responses are cacheable for 15 seconds. `GET /v1/search/status` reports `extractor`, `docs`, `cursor_seq`, `lag_events`, `segments`, `phase`, `next_pack`, `max_pack`, and `bulk_complete`; use `lag_events` to distinguish raw-store freshness from index freshness. `phase` is `bulk` while the historical bulk scan is incomplete and `follow` once it is complete; `next_pack` is the persisted bulk cursor, `max_pack` is the highest currently stored pack (`max_id >> 16`), and `bulk_complete` is the effective completion state. On startup, a persisted `follow` payload with `next_pack <= max_pack` is treated as an interrupted bulk and resumed from `next_pack`; existing documents are replaced by killmail ID rather than duplicated. Resumed completion writes `follow` with `next_pack = max_pack + 1`, so later restarts skip bulk unless new packs remain.
 
 ## Server-sent events
 

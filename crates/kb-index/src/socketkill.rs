@@ -948,7 +948,9 @@ mod tests {
             commit_every_docs: 1,
             ..Default::default()
         };
-        let etl = crate::Etl::open(config, Arc::clone(&store), Arc::new(dims())).unwrap();
+        let etl = crate::Etl::open(config, Arc::clone(&store), Arc::new(dims()))
+            .await
+            .unwrap();
         etl.follow_from(0).await.unwrap();
         let compat = kb_core::compat::CompatBuilder::new(etl.dims());
         (

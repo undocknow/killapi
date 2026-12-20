@@ -298,7 +298,7 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     config.validate()?;
     let store = open_store(&config)?;
     let dims = load_dims(&config)?;
-    let etl = Etl::open(config.clone(), store, dims)?;
+    let etl = Etl::open(config.clone(), store, dims).await?;
     let price_task = spawn_price_refresh(etl.price_history());
     let metrics = metrics_recorder()?;
     let metrics_task = tokio::spawn(serve_metrics(

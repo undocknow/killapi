@@ -11,6 +11,7 @@ All responses are produced from the local raw store, Tantivy index, event log, a
 - Character, corporation, alliance, and faction names are `null` when not present in the local data. SDE system, region, constellation, type, group, and category names are populated when available in `dims.json`.
 - Auxiliary EVE-KILL entity, battle, war, coalition, fitting-history, and complete SDE endpoints are not implied by the killmail compatibility surface. zKillboard statistics contain locally computed counts and empty aggregates where no corresponding local aggregate exists.
 - Provider-specific validation envelopes are preserved: zKillboard commonly returns HTTP 200 `{"error":"..."}`, EVE-KILL adds `$schema` and `Link: describedBy`, killmail.stream uses `{"code":400,"error":"..."}`, and Socket.IO uses Engine.IO error objects.
+- `GET /v1/search/status` includes `phase`, `next_pack`, `max_pack`, and `bulk_complete` in addition to the existing document, cursor, lag, and segment fields. On startup, persisted `follow` state with `next_pack <= max_pack` resumes bulk from `next_pack`; existing killmail IDs are deduplicated. Completion persists `follow` with `next_pack = max_pack + 1`, and later restarts skip completed bulk.
 
 ## zKillboard
 

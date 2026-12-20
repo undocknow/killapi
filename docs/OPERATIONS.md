@@ -142,6 +142,10 @@ To rebuild the simple-criteria index, stop `kb-index`, run `systemctl start kb-i
 
 If a site was down for a long time, use R2Z2 gap-fill and the normal feed cursor before resorting to a full backfill. The raw store remains usable while ClickHouse or Tantivy is rebuilt.
 
+`kb-index` compares its persisted commit payload with store coverage at startup. A persisted `phase: follow` is not trusted alone: if `next_pack <= max_pack` (`max_id >> 16`), startup treats the bulk as interrupted and resumes from `next_pack` instead of entering follow-only mode. Bulk document additions replace any existing killmail ID, so resuming into a partially indexed directory does not create duplicate documents. Completion writes `phase: follow` with `next_pack = max_pack + 1`; subsequent restarts skip completed bulk scanning.
+
+Check `/v1/search/status` for `phase`, `next_pack`, `max_pack`, `bulk_complete`, and `docs` when investigating missing search results or a large raw-store/index gap. `lag_events` can remain zero while an incomplete bulk is resumed because live following advances the cursor; use `bulk_complete` and `next_pack` versus `max_pack` to detect that state.
+
 ## SSE scale and incident response
 
 The stream service is configured for 50,000 connections, 20 per client IP, four shards, 64 queued frames per client, and a 3,300-second maximum lifetime. The supplied 20,000-connection/50-events-per-second gate passed with maximum event latency 510.604 ms and 495.9 MB RSS; the unit's 1,500 MiB cap leaves room for the 50,000-connection target. Keep `LimitNOFILE=262144` and nginx `worker_connections 65535`; lowering either can look like an application timeout.

@@ -20,8 +20,8 @@ use std::{
     fs,
     future::Future,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 use tantivy::{
@@ -48,6 +48,21 @@ pub struct CommitPayload {
     #[serde(default)]
     pub cursor_seq: u64,
     pub extractor: u16,
+}
+
+fn resolve_bulk_state(payload: Option<&CommitPayload>, max_pack: u32) -> (Phase, u32, bool) {
+    match payload {
+        None => (Phase::Bulk, 0, false),
+        Some(payload) if payload.phase == Phase::Bulk => (Phase::Bulk, payload.next_pack, false),
+        Some(payload) => {
+            let complete = payload.next_pack > max_pack;
+            (
+                if complete { Phase::Follow } else { Phase::Bulk },
+                payload.next_pack,
+                complete,
+            )
+        }
+    }
 }
 
 impl CommitPayload {
@@ -110,7 +125,11 @@ impl Etl {
         Arc::clone(&self.dims)
     }
 
-    pub fn open(config: Config, store: Arc<dyn StoreView>, dims: Arc<Dims>) -> Result<Arc<Self>> {
+    pub async fn open(
+        config: Config,
+        store: Arc<dyn StoreView>,
+        dims: Arc<Dims>,
+    ) -> Result<Arc<Self>> {
         config.validate()?;
         let root = config.index_root();
         fs::create_dir_all(&root).with_context(|| format!("create {}", root.display()))?;
@@ -152,8 +171,10 @@ impl Etl {
         }
         point_current(&root, &index_dir)?;
         let day_index = DayIndex::load(&DayIndex::path(&index_dir))?;
-        let phase = read_payload(&index)?.map_or(Phase::Bulk, |payload| payload.phase);
-        let next_pack = read_payload(&index)?.map_or(0, |payload| payload.next_pack);
+        let stored = read_payload(&index)?;
+        let store_state = store.status().await?;
+        let max_pack = store_state.max_id >> 16;
+        let (phase, next_pack, bulk_complete) = resolve_bulk_state(stored.as_ref(), max_pack);
         let (threads, heap) = if phase == Phase::Bulk {
             (config.rebuild_threads, config.rebuild_heap_bytes)
         } else {
@@ -188,7 +209,7 @@ impl Etl {
             writer: Mutex::new(writer),
             rebuild_pool,
             bulk_next_pack: AtomicU32::new(next_pack),
-            bulk_complete: AtomicBool::new(phase == Phase::Follow),
+            bulk_complete: AtomicBool::new(bulk_complete),
         }))
     }
 
@@ -210,13 +231,22 @@ impl Etl {
 
     pub async fn status(&self) -> Result<SearchStatus> {
         let payload = self.payload()?.unwrap_or_else(|| CommitPayload::follow(0));
-        let high_seq = self.store.high_seq().await?;
+        let state = self.store.status().await?;
+        let bulk_complete = self.bulk_complete.load(Ordering::Relaxed);
         Ok(SearchStatus {
             extractor: EXTRACTOR_VERSION,
             docs: self.docs(),
             cursor_seq: payload.cursor_seq,
-            lag_events: high_seq.saturating_sub(payload.cursor_seq),
+            lag_events: state.high_seq.saturating_sub(payload.cursor_seq),
             segments: self.segments(),
+            phase: if bulk_complete {
+                Phase::Follow
+            } else {
+                Phase::Bulk
+            },
+            next_pack: self.bulk_next_pack.load(Ordering::Relaxed),
+            max_pack: state.max_id >> 16,
+            bulk_complete,
         })
     }
 
@@ -232,6 +262,7 @@ impl Etl {
         {
             return Ok(true);
         }
+        self.bulk_complete.store(false, Ordering::Relaxed);
         let snapshot_high = match old.as_ref() {
             Some(payload) => payload.cursor_seq,
             None => self.store.high_seq().await?,
@@ -324,6 +355,7 @@ impl Etl {
         for result in results {
             match result {
                 Ok(Some(prepared)) => {
+                    writer.delete_term(Term::from_field_u64(fields.kid, u64::from(prepared.id)));
                     writer.add_document(prepared.document)?;
                     self.day_index
                         .write()
@@ -591,6 +623,10 @@ pub struct SearchStatus {
     pub cursor_seq: u64,
     pub lag_events: u64,
     pub segments: usize,
+    pub phase: Phase,
+    pub next_pack: u32,
+    pub max_pack: u32,
+    pub bulk_complete: bool,
 }
 
 struct Prepared {

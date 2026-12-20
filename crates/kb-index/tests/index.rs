@@ -353,7 +353,9 @@ async fn follow_replay_quarantine_and_drop_resume() {
     records[0].body = Bytes::from(serde_json::to_vec(&missing).unwrap());
     let (temp, store) = store_with_records(records);
     let config = config(&temp, &temp.path().join("store"));
-    let etl = Etl::open(config.clone(), store.clone(), Arc::new(Dims::default())).unwrap();
+    let etl = Etl::open(config.clone(), store.clone(), Arc::new(Dims::default()))
+        .await
+        .unwrap();
     etl.bulk().await.unwrap();
     assert_eq!(etl.docs(), 5);
     etl.follow_from(0).await.unwrap();
@@ -368,18 +370,30 @@ async fn follow_replay_quarantine_and_drop_resume() {
         .collect();
     let (temp2, store2) = store_with_records(records);
     let config2 = self::config(&temp2, &temp2.path().join("store"));
-    let etl = Etl::open(config2.clone(), store2.clone(), Arc::new(Dims::default())).unwrap();
+    let etl = Etl::open(config2.clone(), store2.clone(), Arc::new(Dims::default()))
+        .await
+        .unwrap();
     assert!(!etl.bulk_chunk(100).await.unwrap());
     assert_eq!(etl.docs(), 100);
     assert_eq!(etl.payload().unwrap().unwrap().next_pack, 100);
     drop(etl);
-    let resumed = Etl::open(config2, store2, Arc::new(Dims::default())).unwrap();
+    let resumed = Etl::open(config2, store2, Arc::new(Dims::default()))
+        .await
+        .unwrap();
     resumed.bulk().await.unwrap();
     assert_eq!(resumed.docs(), 106);
     assert_eq!(
         resumed.payload().unwrap().unwrap().phase,
         kb_index::Phase::Follow
     );
+}
+
+fn replace_payload(index: &tantivy::Index, payload: &Value) {
+    let mut writer: tantivy::IndexWriter<tantivy::schema::TantivyDocument> =
+        index.writer_with_num_threads(1, 64 * 1024 * 1024).unwrap();
+    let mut commit = writer.prepare_commit().unwrap();
+    commit.set_payload(&serde_json::to_string(payload).unwrap());
+    commit.commit().unwrap();
 }
 
 #[tokio::test]
@@ -389,19 +403,158 @@ async fn live_progress_does_not_mark_bulk_complete() {
         .collect();
     let (temp, store) = store_with_records(records);
     let config = self::config(&temp, &temp.path().join("store"));
-    let etl = Etl::open(config.clone(), store.clone(), Arc::new(Dims::default())).unwrap();
+    let etl = Etl::open(config.clone(), store.clone(), Arc::new(Dims::default()))
+        .await
+        .unwrap();
     assert!(!etl.bulk_chunk(100).await.unwrap());
     etl.follow_from(0).await.unwrap();
     let payload = etl.payload().unwrap().unwrap();
     assert_eq!(payload.phase, kb_index::Phase::Bulk);
     assert_eq!(payload.next_pack, 100);
+    let status = etl.status().await.unwrap();
+    assert_eq!(status.phase, kb_index::Phase::Bulk);
+    assert_eq!(status.next_pack, 100);
+    assert_eq!(status.max_pack, 105);
+    assert!(!status.bulk_complete);
+    assert_eq!(status.docs, 106);
     drop(etl);
 
-    let resumed = Etl::open(config, store, Arc::new(Dims::default())).unwrap();
+    let resumed = Etl::open(config, store, Arc::new(Dims::default()))
+        .await
+        .unwrap();
     resumed.bulk().await.unwrap();
-    assert!(resumed.docs() >= 106);
+    assert_eq!(resumed.docs(), 106);
     assert_eq!(resumed.payload().unwrap().unwrap().next_pack, 106);
-    assert_eq!(resumed.payload().unwrap().unwrap().phase, kb_index::Phase::Follow);
+    assert_eq!(
+        resumed.payload().unwrap().unwrap().phase,
+        kb_index::Phase::Follow
+    );
+    let status = resumed.status().await.unwrap();
+    assert_eq!(status.phase, kb_index::Phase::Follow);
+    assert_eq!(status.next_pack, 106);
+    assert_eq!(status.max_pack, 105);
+    assert_eq!(status.docs, 106);
+    assert!(status.bulk_complete);
+}
+
+#[tokio::test]
+async fn stale_follow_payload_resumes_bulk_and_restart_is_stable() {
+    let records: Vec<_> = (0..=105)
+        .map(|pack| generated((pack << 16) | 1).0)
+        .collect();
+    let (temp, store) = store_with_records(records);
+    let config = self::config(&temp, &temp.path().join("store"));
+    let etl = Etl::open(config.clone(), store.clone(), Arc::new(Dims::default()))
+        .await
+        .unwrap();
+    assert!(!etl.bulk_chunk(100).await.unwrap());
+    assert_eq!(etl.docs(), 100);
+    let cursor = etl.payload().unwrap().unwrap().cursor_seq;
+    let index = etl.index.clone();
+    drop(etl);
+    replace_payload(
+        &index,
+        &serde_json::json!({
+            "phase": "follow",
+            "next_pack": 100,
+            "cursor_seq": cursor,
+            "extractor": kb_core::extract::EXTRACTOR_VERSION,
+        }),
+    );
+
+    let resumed = Etl::open(config.clone(), store.clone(), Arc::new(Dims::default()))
+        .await
+        .unwrap();
+    let status = resumed.status().await.unwrap();
+    assert_eq!(status.phase, kb_index::Phase::Bulk);
+    assert_eq!(status.next_pack, 100);
+    assert_eq!(status.max_pack, 105);
+    assert_eq!(status.docs, 100);
+    assert!(!status.bulk_complete);
+
+    resumed.bulk().await.unwrap();
+    assert_eq!(resumed.docs(), 106);
+    let payload = resumed.payload().unwrap().unwrap();
+    assert_eq!(payload.phase, kb_index::Phase::Follow);
+    assert_eq!(payload.next_pack, 106);
+    let status = resumed.status().await.unwrap();
+    assert_eq!(status.phase, kb_index::Phase::Follow);
+    assert_eq!(status.next_pack, 106);
+    assert_eq!(status.max_pack, 105);
+    assert!(status.bulk_complete);
+    drop(resumed);
+
+    let reopened = Etl::open(config, store, Arc::new(Dims::default()))
+        .await
+        .unwrap();
+    assert!(reopened.bulk_chunk(1).await.unwrap());
+    assert_eq!(reopened.docs(), 106);
+    assert_eq!(reopened.payload().unwrap().unwrap().next_pack, 106);
+    assert_eq!(
+        reopened.payload().unwrap().unwrap().phase,
+        kb_index::Phase::Follow
+    );
+}
+
+#[tokio::test]
+async fn complete_follow_payload_does_not_repeat_bulk_scan() {
+    let records: Vec<_> = (1..=5).map(|id| generated(id).0).collect();
+    let (temp, store) = store_with_records(records);
+    let config = self::config(&temp, &temp.path().join("store"));
+    let etl = Etl::open(config.clone(), store.clone(), Arc::new(Dims::default()))
+        .await
+        .unwrap();
+    etl.bulk().await.unwrap();
+    let status = etl.status().await.unwrap();
+    assert_eq!(status.phase, kb_index::Phase::Follow);
+    assert_eq!(status.next_pack, 1);
+    assert_eq!(status.max_pack, 0);
+    assert_eq!(status.docs, 5);
+    assert!(status.bulk_complete);
+    drop(etl);
+
+    let reopened = Etl::open(config, store, Arc::new(Dims::default()))
+        .await
+        .unwrap();
+    assert!(reopened.bulk_chunk(1).await.unwrap());
+    assert_eq!(reopened.docs(), 5);
+    let status = reopened.status().await.unwrap();
+    assert_eq!(status.phase, kb_index::Phase::Follow);
+    assert_eq!(status.next_pack, 1);
+    assert!(status.bulk_complete);
+}
+
+#[tokio::test]
+async fn follow_payload_at_zero_dedupes_existing_docs() {
+    let records: Vec<_> = (1..=5).map(|id| generated(id).0).collect();
+    let (temp, store) = store_with_records(records);
+    let config = self::config(&temp, &temp.path().join("store"));
+    let etl = Etl::open(config.clone(), store.clone(), Arc::new(Dims::default()))
+        .await
+        .unwrap();
+    etl.bulk().await.unwrap();
+    let cursor = etl.payload().unwrap().unwrap().cursor_seq;
+    let index = etl.index.clone();
+    drop(etl);
+    replace_payload(
+        &index,
+        &serde_json::json!({
+            "phase": "follow",
+            "next_pack": 0,
+            "cursor_seq": cursor,
+            "extractor": kb_core::extract::EXTRACTOR_VERSION,
+        }),
+    );
+
+    let resumed = Etl::open(config, store, Arc::new(Dims::default()))
+        .await
+        .unwrap();
+    assert_eq!(resumed.status().await.unwrap().phase, kb_index::Phase::Bulk);
+    assert!(resumed.bulk_chunk(1).await.unwrap());
+    assert_eq!(resumed.docs(), 5);
+    let payload = resumed.payload().unwrap().unwrap();
+    assert_eq!(payload.phase, kb_index::Phase::Follow);
+    assert_eq!(payload.next_pack, 1);
 }
 
 #[tokio::test]
@@ -409,7 +562,9 @@ async fn follow_continues_after_bulk_completion() {
     let (temp, store) = store_with_records(vec![generated(1).0]);
     let paths = StorePaths::new(temp.path().join("store"));
     let config = self::config(&temp, &temp.path().join("store"));
-    let etl = Etl::open(config, store, Arc::new(Dims::default())).unwrap();
+    let etl = Etl::open(config, store, Arc::new(Dims::default()))
+        .await
+        .unwrap();
     let (shutdown, signal) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(etl.clone().run(async {
         let _ = signal.await;
@@ -423,14 +578,24 @@ async fn follow_continues_after_bulk_completion() {
     )
     .unwrap();
     journal
-        .append_group(&[JournalRecord { seq: 2, flags: 0, record: record.clone() }], 0, true)
+        .append_group(
+            &[JournalRecord {
+                seq: 2,
+                flags: 0,
+                record: record.clone(),
+            }],
+            0,
+            true,
+        )
         .unwrap();
     let mut events = EventWriter::open(
         &paths.events.join("e-0000000000000001.kev"),
         EventWriter::DEFAULT_ROLL_BYTES,
     )
     .unwrap();
-    events.append_group(&[Event::record(2, &record)], true).unwrap();
+    events
+        .append_group(&[Event::record(2, &record)], true)
+        .unwrap();
     for _ in 0..100 {
         if etl.docs() >= 2 {
             break;
@@ -453,9 +618,29 @@ async fn routes_return_summary_json_and_aliases_override_query() {
         .unwrap();
     let (temp, store) = store_with_records(records);
     let config = config(&temp, &temp.path().join("store"));
-    let etl = Etl::open(config, store, Arc::new(Dims::default())).unwrap();
+    let etl = Etl::open(config, store, Arc::new(Dims::default()))
+        .await
+        .unwrap();
     etl.bulk().await.unwrap();
     let app = kb_index::router(etl, 200);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/search/status")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let status: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(status["docs"], 5);
+    assert_eq!(status["phase"], "follow");
+    assert_eq!(status["next_pack"], 1);
+    assert_eq!(status["max_pack"], 0);
+    assert_eq!(status["bulk_complete"], true);
     let response = app
         .clone()
         .oneshot(
@@ -533,6 +718,7 @@ async fn evekill_list_filters_apply_to_compat_route() {
         store,
         Arc::new(Dims::default()),
     )
+    .await
     .unwrap();
     etl.bulk().await.unwrap();
     let app = kb_index::router(etl, 200);
@@ -596,7 +782,9 @@ async fn packref_replay_is_idempotent() {
     let store =
         Arc::new(LocalStore::open(&root, kb_core::store::ReaderOpts::default(), 2, 64).unwrap());
     let config = config(&temp, &root);
-    let etl = Etl::open(config, store, Arc::new(Dims::default())).unwrap();
+    let etl = Etl::open(config, store, Arc::new(Dims::default()))
+        .await
+        .unwrap();
     etl.bulk().await.unwrap();
     assert_eq!(etl.docs(), 5);
     etl.follow_from(0).await.unwrap();
@@ -612,6 +800,7 @@ async fn compatibility_cors_covers_lists_and_preflight() {
         store,
         Arc::new(Dims::default()),
     )
+    .await
     .unwrap();
     let app = kb_index::server::router(etl, 100);
 
