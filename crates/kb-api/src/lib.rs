@@ -124,10 +124,6 @@ fn router_with_dump_state(
                 "method not allowed",
             )
         })
-        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            std::time::Duration::from_millis(300),
-        ))
         .layer(middleware::from_fn(slow_request))
         .layer(open_cors())
         .with_state(AppState {
@@ -142,13 +138,15 @@ async fn slow_request(request: Request, next: Next) -> Response {
     let uri = request.uri().clone();
     let started = Instant::now();
     let response = next.run(request).await;
-    if response.status() == StatusCode::REQUEST_TIMEOUT {
+    let elapsed = started.elapsed();
+    if elapsed >= std::time::Duration::from_millis(300) {
         tracing::warn!(
             target: "kb_api::slow",
             method = %method,
             uri = %uri,
-            elapsed_ms = started.elapsed().as_millis(),
-            "slow request returned 408"
+            elapsed_ms = elapsed.as_millis(),
+            status = response.status().as_u16(),
+            "slow request"
         );
     }
     response

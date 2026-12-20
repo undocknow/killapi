@@ -10,7 +10,7 @@ use axum::{
     extract::{Path, Query, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::{get, options},
 };
 use kb_core::{
@@ -28,13 +28,13 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_millis(250);
-const RANKING_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const AGGREGATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_SLOW_LOG: Duration = Duration::from_millis(250);
+const RANKING_SLOW_LOG: Duration = Duration::from_secs(10);
+const AGGREGATE_SLOW_LOG: Duration = Duration::from_secs(10);
 
-fn route_timeout(path: &str) -> Duration {
+fn slow_threshold(path: &str) -> Duration {
     if matches!(path, "/api/topk" | "/api/top10") {
-        RANKING_REQUEST_TIMEOUT
+        RANKING_SLOW_LOG
     } else if path == "/api/recentactivity"
         || path == "/api/recentactivity/"
         || path == "/api/killmails/count"
@@ -43,17 +43,9 @@ fn route_timeout(path: &str) -> Duration {
         || path.starts_with("/api/stats/")
         || (path == "/api/search")
     {
-        AGGREGATE_REQUEST_TIMEOUT
+        AGGREGATE_SLOW_LOG
     } else {
-        DEFAULT_REQUEST_TIMEOUT
-    }
-}
-
-async fn request_timeout(request: Request, next: Next) -> Response {
-    let timeout = route_timeout(request.uri().path());
-    match tokio::time::timeout(timeout, next.run(request)).await {
-        Ok(response) => response,
-        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+        DEFAULT_SLOW_LOG
     }
 }
 
@@ -137,7 +129,6 @@ pub fn router_with_analytics(
                 "method not allowed",
             )
         })
-        .layer(middleware::from_fn(request_timeout))
         .layer(middleware::from_fn(slow_request))
         .layer(open_cors())
         .with_state(AppState {
@@ -154,15 +145,18 @@ pub fn router_with_analytics(
 async fn slow_request(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let uri = request.uri().clone();
+    let threshold = slow_threshold(uri.path());
     let started = Instant::now();
     let response = next.run(request).await;
-    if response.status() == StatusCode::REQUEST_TIMEOUT {
+    let elapsed = started.elapsed();
+    if elapsed >= threshold {
         tracing::warn!(
             target: "kb_index::slow",
             method = %method,
             uri = %uri,
-            elapsed_ms = started.elapsed().as_millis(),
-            "slow request returned 408"
+            elapsed_ms = elapsed.as_millis(),
+            status = response.status().as_u16(),
+            "slow request"
         );
     }
     response
@@ -395,35 +389,41 @@ mod tests {
     }
 
     #[test]
-    fn ranking_paths_use_extended_timeout() {
-        assert_eq!(route_timeout("/api/topk"), RANKING_REQUEST_TIMEOUT);
-        assert_eq!(route_timeout("/api/top10"), RANKING_REQUEST_TIMEOUT);
-        assert_eq!(route_timeout("/api/search"), AGGREGATE_REQUEST_TIMEOUT);
+    fn ranking_paths_use_extended_slow_log_threshold() {
+        assert_eq!(slow_threshold("/api/topk"), RANKING_SLOW_LOG);
+        assert_eq!(slow_threshold("/api/top10"), RANKING_SLOW_LOG);
+        assert_eq!(slow_threshold("/api/search"), AGGREGATE_SLOW_LOG);
         assert_eq!(
-            route_timeout("/api/stats/character/1/kills/"),
-            AGGREGATE_REQUEST_TIMEOUT
+            slow_threshold("/api/stats/character/1/kills/"),
+            AGGREGATE_SLOW_LOG
         );
         assert_eq!(
-            route_timeout("/api/recentactivity/"),
-            AGGREGATE_REQUEST_TIMEOUT
+            slow_threshold("/api/recentactivity/"),
+            AGGREGATE_SLOW_LOG
         );
-        assert_eq!(route_timeout("/api/kill/1"), DEFAULT_REQUEST_TIMEOUT);
+        assert_eq!(slow_threshold("/api/kill/1"), DEFAULT_SLOW_LOG);
         assert_eq!(
-            route_timeout("/v1/search/killmails"),
-            DEFAULT_REQUEST_TIMEOUT
+            slow_threshold("/v1/search/killmails"),
+            DEFAULT_SLOW_LOG
         );
     }
 
     #[tokio::test]
-    async fn ranking_timeout_is_scoped_and_still_bounded() {
+    async fn slow_requests_complete_instead_of_returning_408() {
         let app = Router::new()
             .route("/api/topk", get(slow))
             .route("/api/top10", get(slow))
             .route("/api/search", get(slow))
             .route("/api/kill/{id}", get(slow))
-            .layer(middleware::from_fn(request_timeout));
+            .layer(middleware::from_fn(slow_request));
 
-        for path in ["/api/topk", "/api/topk?k=5", "/api/top10?k=1"] {
+        for path in [
+            "/api/topk",
+            "/api/topk?k=5",
+            "/api/top10?k=1",
+            "/api/search",
+            "/api/kill/1",
+        ] {
             let response = app
                 .clone()
                 .oneshot(Request::get(path).body(Body::empty()).unwrap())
@@ -431,17 +431,5 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK, "{path}");
         }
-
-        let response = app
-            .clone()
-            .oneshot(Request::get("/api/kill/1").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
-        let response = app
-            .oneshot(Request::get("/api/search").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
     }
 }
