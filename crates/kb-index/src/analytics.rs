@@ -73,24 +73,27 @@ impl Analytics {
 
     pub(crate) async fn topk(&self, from: u32, to: u32, k: usize) -> Result<TopkData, ApiError> {
         let queries = topk_queries(from, to, k as u32);
-        let totals = self.rows(&queries.totals).await?;
+        let (totals, victim_rows, attacker_rows, top_value_rows) = tokio::try_join!(
+            self.rows(&queries.totals),
+            self.rows(&queries.victim),
+            self.rows(&queries.attacker),
+            self.rows(&queries.top_value),
+        )?;
         let total_row = totals
             .first()
             .ok_or_else(|| invalid_response("topk totals"))?;
         let total = field_u64(total_row, "total")?;
         let latest = field_u64(total_row, "latest")?.min(u64::from(u32::MAX)) as u32;
         let mut lists = BTreeMap::new();
-        for query in [&queries.victim, &queries.attacker] {
-            for row in self.rows(query).await? {
-                let list = field_str(&row, "list")?.to_owned();
-                let id = field_u64(&row, "entity_id")?;
-                let hits = field_u64(&row, "hits")?;
+        for rows in [&victim_rows, &attacker_rows] {
+            for row in rows {
+                let list = field_str(row, "list")?.to_owned();
+                let id = field_u64(row, "entity_id")?;
+                let hits = field_u64(row, "hits")?;
                 lists.entry(list).or_insert_with(Vec::new).push((id, hits));
             }
         }
-        let top_value = self
-            .rows(&queries.top_value)
-            .await?
+        let top_value = top_value_rows
             .into_iter()
             .map(|row| {
                 Ok(TopValueRow {
