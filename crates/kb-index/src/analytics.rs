@@ -164,29 +164,35 @@ impl Analytics {
         from: u32,
         to: u32,
     ) -> Result<RecentActivity, ApiError> {
-        let query = recent_activity_query(from, to);
+        let (victim_query, attacker_query) = recent_activity_queries(from, to);
+        let (victim_rows, attacker_rows) = tokio::join!(
+            self.rows(&victim_query),
+            self.rows(&attacker_query),
+        );
         let mut result = RecentActivity::default();
-        for row in self.rows(&query).await? {
-            let kind = field_str(&row, "kind")?;
-            let ids = row
-                .get("ids")
-                .and_then(Value::as_array)
-                .ok_or_else(|| invalid_response("recentactivity ids"))?;
-            let target = match kind {
-                "characterID" => &mut result.characters,
-                "corporationID" => &mut result.corporations,
-                "allianceID" => &mut result.alliances,
-                "factionID" => &mut result.factions,
-                "shipTypeID" => &mut result.ships,
-                "groupID" => &mut result.groups,
-                _ => return Err(invalid_response("recentactivity kind")),
-            };
-            for id in ids {
-                let id = id
-                    .as_u64()
-                    .or_else(|| id.as_str().and_then(|value| value.parse().ok()))
-                    .ok_or_else(|| invalid_response("recentactivity id"))?;
-                target.insert(id);
+        for rows in [victim_rows?, attacker_rows?] {
+            for row in rows {
+                for (kind, target) in [
+                    ("characterID", &mut result.characters),
+                    ("corporationID", &mut result.corporations),
+                    ("allianceID", &mut result.alliances),
+                    ("factionID", &mut result.factions),
+                    ("shipTypeID", &mut result.ships),
+                    ("groupID", &mut result.groups),
+                ] {
+                    let ids = row
+                        .get(kind)
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| invalid_response("recentactivity ids"))?;
+                    for id in ids {
+                        if let Some(id) = id
+                            .as_u64()
+                            .or_else(|| id.as_str().and_then(|value| value.parse().ok()))
+                        {
+                            target.insert(id);
+                        }
+                    }
+                }
             }
         }
         Ok(result)
@@ -541,43 +547,33 @@ pub(crate) fn stats_queries(scope: StatsScope) -> StatsQueries {
     }
 }
 
-pub(crate) fn recent_activity_query(from: u32, to: u32) -> Query {
+pub(crate) fn recent_activity_queries(from: u32, to: u32) -> (Query, Query) {
     let mut builder = SqlBuilder::default();
     let window = time_filter(&mut builder, "k.killmail_time", from, to);
+    let victim = format!(
+        "SELECT groupUniqArray(if(k.victim_character_id != 0, toUInt64(k.victim_character_id), NULL)) AS characterID, \
+         groupUniqArray(if(k.victim_corporation_id != 0, toUInt64(k.victim_corporation_id), NULL)) AS corporationID, \
+         groupUniqArray(if(k.victim_alliance_id != 0, toUInt64(k.victim_alliance_id), NULL)) AS allianceID, \
+         groupUniqArray(if(k.victim_faction_id != 0, toUInt64(k.victim_faction_id), NULL)) AS factionID, \
+         groupUniqArray(toUInt64(k.victim_ship_type_id)) AS shipTypeID, \
+         groupUniqArray(toUInt64(k.victim_ship_group_id)) AS groupID \
+         FROM kb.kills AS k WHERE {window}"
+    );
     let attacker_window = time_filter(&mut builder, "a.killmail_time", from, to);
-    let mut parts = Vec::new();
-    for (kind, victim_column) in [
-        ("characterID", "victim_character_id"),
-        ("corporationID", "victim_corporation_id"),
-        ("allianceID", "victim_alliance_id"),
-        ("factionID", "victim_faction_id"),
-        ("shipTypeID", "victim_ship_type_id"),
-        ("groupID", "victim_ship_group_id"),
-    ] {
-        parts.push(format!(
-            "SELECT '{kind}' AS kind, groupUniqArray(toUInt64(k.{victim_column})) AS ids \
-             FROM kb.kills AS k WHERE {window} AND k.{victim_column} != 0"
-        ));
-    }
-    for (kind, attacker_column, attacker_extra_join) in [
-        ("characterID", "a.character_id", ""),
-        ("corporationID", "a.corporation_id", ""),
-        ("allianceID", "a.alliance_id", ""),
-        ("factionID", "a.faction_id", ""),
-        ("shipTypeID", "a.ship_type_id", ""),
-        (
-            "groupID",
-            "dt.group_id",
-            " INNER JOIN kb.dim_type AS dt ON dt.id = a.ship_type_id",
-        ),
-    ] {
-        parts.push(format!(
-            "SELECT '{kind}' AS kind, groupUniqArray(toUInt64({attacker_column})) AS ids \
-             FROM kb.attackers AS a{attacker_extra_join} \
-             WHERE {attacker_window} AND {attacker_column} != 0"
-        ));
-    }
-    builder.finish(parts.join(" UNION ALL "))
+    let attacker = format!(
+        "SELECT groupUniqArray(if(a.character_id != 0, toUInt64(a.character_id), NULL)) AS characterID, \
+         groupUniqArray(if(a.corporation_id != 0, toUInt64(a.corporation_id), NULL)) AS corporationID, \
+         groupUniqArray(if(a.alliance_id != 0, toUInt64(a.alliance_id), NULL)) AS allianceID, \
+         groupUniqArray(if(a.faction_id != 0, toUInt64(a.faction_id), NULL)) AS factionID, \
+         groupUniqArray(toUInt64(a.ship_type_id)) AS shipTypeID, \
+         groupUniqArray(if(a.ship_type_id != 0, toUInt64(dt.group_id), NULL)) AS groupID \
+         FROM kb.attackers AS a LEFT JOIN kb.dim_type AS dt ON dt.id = a.ship_type_id \
+         WHERE {attacker_window}"
+    );
+    (
+        builder_copy(&builder).finish(victim),
+        builder.finish(attacker),
+    )
 }
 
 pub(crate) fn socket_count_query(filter: &SocketCountFilter<'_>) -> Query {
@@ -965,15 +961,17 @@ mod tests {
 
     #[test]
     fn recent_activity_and_history_queries_are_bounded() {
-        let activity = recent_activity_query(1_700_000_000, 1_700_604_800);
-        assert_eq!(activity.sql.matches("groupUniqArray").count(), 12);
-        assert_eq!(activity.sql.matches("UNION ALL").count(), 11);
-        assert!(activity.sql.contains("FROM kb.attackers AS a"));
-        assert!(activity.sql.contains("a.killmail_time"));
+        let (activity, activity_attacker) = recent_activity_queries(1_700_000_000, 1_700_604_800);
+        assert_eq!(activity.sql.matches("groupUniqArray").count(), 6);
+        assert_eq!(activity_attacker.sql.matches("groupUniqArray").count(), 6);
+        assert!(!activity.sql.contains("UNION ALL"));
+        assert!(!activity_attacker.sql.contains("UNION ALL"));
+        assert!(activity_attacker.sql.contains("FROM kb.attackers AS a"));
+        assert!(activity_attacker.sql.contains("a.killmail_time"));
         assert!(
-            activity
+            activity_attacker
                 .sql
-                .contains("INNER JOIN kb.dim_type AS dt ON dt.id = a.ship_type_id")
+                .contains("LEFT JOIN kb.dim_type AS dt ON dt.id = a.ship_type_id")
         );
         assert!(param_names(&activity).iter().any(|name| *name == "p0"));
         assert!(!param_names(&activity).is_empty());

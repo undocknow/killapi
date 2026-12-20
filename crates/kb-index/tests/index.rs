@@ -972,12 +972,7 @@ fn aggregate_clickhouse_body(sql: &str) -> String {
     }
     if sql.contains("groupUniqArray") {
         return [
-            r#"{"kind":"characterID","ids":[20,10]}"#,
-            r#"{"kind":"corporationID","ids":[300]}"#,
-            r#"{"kind":"allianceID","ids":[400]}"#,
-            r#"{"kind":"factionID","ids":[500]}"#,
-            r#"{"kind":"shipTypeID","ids":[600]}"#,
-            r#"{"kind":"groupID","ids":[700]}"#,
+            r#"{"characterID":[20,10],"corporationID":[300],"allianceID":[400],"factionID":[500],"shipTypeID":[600],"groupID":[700]}"#,
         ]
         .join("\n");
     }
