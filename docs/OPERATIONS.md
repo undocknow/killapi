@@ -71,9 +71,17 @@ The compatibility layer adds `/api`, `/poll/*`, `/listen.php`, `/socket.io/*`, `
 
 Use these Cloudflare behaviors in addition to the native rules:
 
-- Cache compatible GET query/read routes (`/api/killID/*`, `/api/kills/*`, `/api/losses/*`, `/api/killmails/*`, `/api/history/*`, `/ephemeral/*`, `/history/*`, `/api/prices/*`, `/api/filter-source`, `/api/top10`, `/api/entity/*`, `/api/kill/*`, and `/api/search`) with **respect origin**. Their response cache headers determine freshness. Do not cache POST bodies or submission responses.
+- Cache compatible GET query/read routes (`/api/killID/*`, `/api/kills/*`, `/api/losses/*`, `/api/killmails/*`, `/api/history/*`, `/ephemeral/*`, `/history/*`, `/api/prices/*`, `/api/filter-source`, `/api/topk`, `/api/top10`, `/api/entity/*`, `/api/kill/*`, and `/api/search`) with **respect origin**. Their response cache headers determine freshness. Do not cache POST bodies or submission responses.
 - Bypass `/api/feed/stream`, `/socket.io/*`, `/poll/*`, `/listen.php`, `/post/*`, and `/api/killmail/add/*`. Long-poll responses must not be shared between clients. `/api/feed/stream` uses the same buffering and heartbeat requirements as `/v1/stream`; Socket.IO and killmail.stream polls use shorter 20–75 second proxy read timeouts.
 - Keep the origin lockdown and per-IP limits on these routes. The compatibility APIs use the existing search, key-value, submission, and stream zones. `/api/feed/stream` and `/socket.io/*` count toward the stream connection limit.
+
+### Ranking request budget
+
+`kb-index` applies a 250ms request timeout to ordinary routes and a 10-second timeout to `/api/topk` and `/api/top10`, which may scan up to the newest 100,000 matching records and extract each raw killmail. The ranking timeout is a bounded safety net, not an unbounded scan: the first cursor page is still capped at 100,000 records and older records in the window are omitted with `truncated: true`. A timed-out request returns 408 with no partial body and is logged by `slow_request`.
+
+Ranking responses carry `Cache-Control: public, max-age=60` so Cloudflare and nginx can cache them with respect-origin semantics. `kb-index` also gates ranking scans with a one-permit in-process semaphore: concurrent requests wait up to the 10-second timeout for the active scan instead of multiplying 100k-record RSS, and scan memory does not grow with the number of concurrent ranking requests.
+
+If ranking latency still exceeds the edge budget, the cheaper bounded approach is to lower the ranking scan cap or memoize short-lived ranking responses by `(window, anchor bucket, k)` rather than scanning 100,000 bodies per request. Aggregating directly from Tantivy summaries would avoid raw-body extraction for most lists, but full attacker rankings would require storing attacker IDs in the index and rebuilding it; no new data store is needed. Keep the 10-second timeout below the edge/worker request budget.
 
 Provider response formats and unsupported auxiliary endpoints are documented in `docs/COMPATIBILITY.md`.
 

@@ -224,9 +224,14 @@ window.KILLAPI_DOCS = {
       auth: "None", response: "Filter source JSON"
     },
     {
-      id: "socket-top", method: "GET", path: "/api/top10?period=7d", title: "SocketKill top 10",
-      description: "Read fixed-window rankings; default 7d, with period=1h|1d|7d|14d|30d or legacy day=YYYY-MM-DD.",
-      auth: "None", response: "Top 10 JSON"
+      id: "socket-top", method: "GET", path: "/api/topk?period=7d&k=10", title: "SocketKill top K",
+      description: "Read fixed-window rankings capped at k (1-100, default 10); period=1h|1d|7d|14d|30d or legacy day=YYYY-MM-DD.",
+      auth: "None", response: "Top K JSON"
+    },
+    {
+      id: "socket-top10", method: "GET", path: "/api/top10?period=7d", title: "SocketKill top 10 alias",
+      description: "Backward-compatible alias for /api/topk with default k=10.",
+      auth: "None", response: "Top K JSON"
     },
     {
       id: "socket-entity", method: "GET", path: "/api/entity/pilot/42", title: "SocketKill entity",

@@ -9,7 +9,7 @@ use axum::{
     extract::{Path, Query, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, options},
 };
 use kb_core::{
@@ -27,12 +27,32 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_millis(250);
+const RANKING_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn route_timeout(path: &str) -> Duration {
+    if matches!(path, "/api/topk" | "/api/top10") {
+        RANKING_REQUEST_TIMEOUT
+    } else {
+        DEFAULT_REQUEST_TIMEOUT
+    }
+}
+
+async fn request_timeout(request: Request, next: Next) -> Response {
+    let timeout = route_timeout(request.uri().path());
+    match tokio::time::timeout(timeout, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) etl: Arc<Etl>,
     pub(crate) store: Arc<dyn StoreView>,
     pub(crate) compat: CompatBuilder,
     pub(crate) max_limit: usize,
+    pub(crate) ranking_scan: Arc<tokio::sync::Semaphore>,
 }
 
 pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
@@ -87,10 +107,7 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
                 "method not allowed",
             )
         })
-        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            Duration::from_millis(250),
-        ))
+        .layer(middleware::from_fn(request_timeout))
         .layer(middleware::from_fn(slow_request))
         .layer(open_cors())
         .with_state(AppState {
@@ -98,6 +115,7 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
             store,
             compat,
             max_limit,
+            ranking_scan: Arc::new(tokio::sync::Semaphore::new(1)),
         })
 }
 
@@ -306,4 +324,51 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     }
     metrics_result??;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    async fn slow() -> StatusCode {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        StatusCode::OK
+    }
+
+    #[test]
+    fn ranking_paths_use_extended_timeout() {
+        assert_eq!(route_timeout("/api/topk"), RANKING_REQUEST_TIMEOUT);
+        assert_eq!(route_timeout("/api/top10"), RANKING_REQUEST_TIMEOUT);
+        assert_eq!(route_timeout("/api/search"), DEFAULT_REQUEST_TIMEOUT);
+        assert_eq!(route_timeout("/api/kill/1"), DEFAULT_REQUEST_TIMEOUT);
+        assert_eq!(
+            route_timeout("/v1/search/killmails"),
+            DEFAULT_REQUEST_TIMEOUT
+        );
+    }
+
+    #[tokio::test]
+    async fn ranking_timeout_is_scoped_and_still_bounded() {
+        let app = Router::new()
+            .route("/api/topk", get(slow))
+            .route("/api/top10", get(slow))
+            .route("/api/search", get(slow))
+            .layer(middleware::from_fn(request_timeout));
+
+        for path in ["/api/topk", "/api/topk?k=5", "/api/top10?k=1"] {
+            let response = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+        }
+
+        let response = app
+            .oneshot(Request::get("/api/search").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    }
 }

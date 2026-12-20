@@ -615,7 +615,7 @@ async fn compatibility_cors_covers_lists_and_preflight() {
     .unwrap();
     let app = kb_index::server::router(etl, 100);
 
-    for path in ["/api/killmails?limit=1", "/api/top10"] {
+    for path in ["/api/killmails?limit=1", "/api/topk", "/api/top10"] {
         let response = app
             .clone()
             .oneshot(

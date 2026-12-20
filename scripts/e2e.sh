@@ -848,6 +848,11 @@ curl -fsS -H 'Origin: https://killboard.pages.dev' -D "$ROOT/cors-top10.headers"
     "$A_URL/api/top10" -o "$ROOT/cors-top10.json"
 tr -d '\r' <"$ROOT/cors-top10.headers" | grep -qi '^access-control-allow-origin: \*$' || \
     die "SocketKill top10 is missing CORS headers"
+curl -fsS -H 'Origin: https://killboard.pages.dev' -D "$ROOT/cors-topk.headers" \
+    "$A_URL/api/topk?k=5" -o "$ROOT/cors-topk.json"
+tr -d '\r' <"$ROOT/cors-topk.headers" | grep -qi '^access-control-allow-origin: \*$' || \
+    die "SocketKill topk is missing CORS headers"
+grep -q '"k":5' "$ROOT/cors-topk.json" || die "SocketKill topk did not honor k"
 curl -fsS -X OPTIONS -H 'Origin: https://killboard.pages.dev' \
     -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' \
     -D "$ROOT/cors-search.headers" "$A_URL/api/killmails/search" -o "$ROOT/cors-search.txt"

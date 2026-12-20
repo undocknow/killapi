@@ -217,24 +217,26 @@ The requested range is by **store sequence**, not by the number of NDJSON lines.
 
 ## Fixed-window rankings
 
-`GET /api/top10` returns rankings and the most valuable kills for a server-selected rolling window. It is independent of any kill-list page, filter, or date selection.
+`GET /api/topk` returns rankings and the most valuable kills for a server-selected rolling window, capped at `k` entries per list. It is independent of any kill-list page, filter, or date selection. `GET /api/top10` is a backward-compatible alias with the same parameters and default `k=10`.
 
 | Parameter | Meaning |
 |---|---|
+| `k` | Number of entries per ranked list and in `topValue`, integer `1`–`100`. Default `10` |
 | `period` | Fixed rolling window: `1h`, `1d`, `7d`, `14d`, or `30d`. Default `7d`. `window` is accepted as an alias |
 | `day` | Legacy single UTC day `YYYY-MM-DD`, returned with `window: "1d"`. Cannot be combined with `period` |
 
-The window metadata is a half-open UTC range: kills with `from <= time < to` are included, and `to` is the server anchor time for rolling periods (or the next UTC midnight for `day`). Rankings sort by count descending with entity ID ascending as the tie-break; `topValue` sorts by value descending with killmail ID descending as the tie-break. Each request scans a single cursor page capped at 100,000 records in descending killmail-ID order. If more than 100,000 records match the window, the response is deterministically the newest 100,000 by killmail ID, not a complete window aggregate, and `truncated` is `true`; `sampleSize` reports the number of records actually ranked.
+The window metadata is a half-open UTC range: kills with `from <= time < to` are included, and `to` is the server anchor time for rolling periods (or the next UTC midnight for `day`). Rankings sort by count descending with entity ID ascending as the tie-break; `topValue` sorts by value descending with killmail ID descending as the tie-break. Each request scans a single cursor page capped at 100,000 records in descending killmail-ID order. If more than 100,000 records match the window, the response is deterministically the newest 100,000 by killmail ID, not a complete window aggregate, and `truncated` is `true`; `sampleSize` reports the number of records actually ranked. Every ranked list and `topValue` is limited to `k` entries, and the response includes the effective `k`.
 
-Response fields include `window`, `from`, `to`, `generatedAt`, `sampleSize`, `truncated`, `topValue`, and the `ships`, `shipGroups`, `systems`, `regions`, `victimCharacter`, `victimCorp`, `victimAlliance`, `victimFaction`, `finalBlowWeapon`, `killerCharacter`, `killerShip`, `killerCorp`, `killerAlliance`, and `killerFaction` lists. `topValue` entries include `killID`, `value`, `shipID`, `shipName`, `victimName`, `shipGroupID`, `shipGroupName`, `category`, `isStructure`, `victimCorporationName`, `systemID`, and `time`. `shipGroupName`, `category`, and `isStructure` come from local SDE dimensions; `victimName` and `victimCorporationName` remain `null` because the local index stores character and player-corporation IDs without names.
+Response fields include `window`, `from`, `to`, `generatedAt`, `k`, `sampleSize`, `truncated`, `topValue`, and the `ships`, `shipGroups`, `systems`, `regions`, `victimCharacter`, `victimCorp`, `victimAlliance`, `victimFaction`, `finalBlowWeapon`, `killerCharacter`, `killerShip`, `killerCorp`, `killerAlliance`, and `killerFaction` lists. `topValue` entries include `killID`, `value`, `shipID`, `shipName`, `victimName`, `shipGroupID`, `shipGroupName`, `category`, `isStructure`, `victimCorporationName`, `systemID`, and `time`. `shipGroupName`, `category`, and `isStructure` come from local SDE dimensions; `victimName` and `victimCorporationName` remain `null` because the local index stores character and player-corporation IDs without names.
 
 ```sh
+curl "$BASE_URL/api/topk"
+curl "$BASE_URL/api/topk?k=25&period=7d"
+curl "$BASE_URL/api/topk?k=5&day=2026-01-02"
 curl "$BASE_URL/api/top10"
-curl "$BASE_URL/api/top10?period=7d"
-curl "$BASE_URL/api/top10?day=2026-01-02"
 ```
 
-An unsupported `period` or a combined `period` and `day` returns 400 `bad_request`.
+An unsupported `period`, a combined `period` and `day`, or an invalid `k` (non-integer, `0`, or above `100`) returns 400 `bad_request`. Ranking requests have a 10-second server timeout (other `kb-index` routes keep the 250ms timeout); a request that exceeds the budget returns 408 without a partial payload. Successful ranking responses carry `Cache-Control: public, max-age=60`; only one ranking scan runs at a time per `kb-index` process, with concurrent requests waiting for the active scan or timing out.
 
 ## GraphQL
 
