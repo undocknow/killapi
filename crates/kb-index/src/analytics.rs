@@ -73,53 +73,42 @@ impl Analytics {
 
     pub(crate) async fn topk(&self, from: u32, to: u32, k: usize) -> Result<TopkData, ApiError> {
         let queries = topk_queries(from, to, k as u32);
-        let totals_fut = self.rows(&queries.totals);
-        let top_value_fut = self.rows(&queries.top_value);
-        let (totals, top_value_rows, list_results) = tokio::join!(
-            totals_fut,
-            top_value_fut,
-            async {
-                let mut results = Vec::with_capacity(queries.lists.len());
-                for chunk in queries.lists.chunks(2) {
-                    let batch = futures_util::future::join_all(chunk.iter().map(
-                        |(_, query)| async move { self.rows(query).await },
-                    ))
-                    .await;
-                    results.extend(batch);
-                }
-                results
-            }
-        );
-        let totals = totals?;
-        let top_value_rows = top_value_rows?;
-        let total_row = totals
-            .first()
-            .ok_or_else(|| invalid_response("topk totals"))?;
-        let total = field_u64(total_row, "total")?;
-        let latest = field_u64(total_row, "latest")?.min(u64::from(u32::MAX)) as u32;
-        let mut lists = BTreeMap::new();
-        for result in list_results {
-            for row in result? {
-                let list = field_str(&row, "list")?.to_owned();
-                lists.entry(list).or_insert_with(Vec::new).push((
-                    field_u64(&row, "entity_id")?,
-                    field_u64(&row, "hits")?,
-                ));
-            }
+        let mut parts = Vec::with_capacity(4);
+        parts.push(queries.totals.sql);
+        for (_, query) in &queries.lists {
+            parts.push(query.sql.clone());
         }
-        let top_value = top_value_rows
-            .into_iter()
-            .map(|row| {
-                Ok(TopValueRow {
+        parts.push(queries.top_value.sql.clone());
+        let query = Query {
+            sql: parts.join(" UNION ALL "),
+            params: queries.top_value.params,
+        };
+        let mut total = 0;
+        let mut latest = 0;
+        let mut lists: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+        let mut top_value = Vec::new();
+        for row in self.rows(&query).await? {
+            if let Some(list) = row.get("list").and_then(Value::as_str) {
+                if list == "__totals" {
+                    total = field_u64(&row, "total")?;
+                    latest = field_u64(&row, "latest")?.min(u64::from(u32::MAX)) as u32;
+                } else {
+                    lists.entry(list.to_owned()).or_default().push((
+                        field_u64(&row, "entity_id")?,
+                        field_u64(&row, "hits")?,
+                    ));
+                }
+            } else if row.get("killID").is_some() {
+                top_value.push(TopValueRow {
                     kill_id: field_u64(&row, "killID")?,
                     value: field_f64(&row, "value")?,
                     ship_id: field_u64(&row, "shipID")?,
                     ship_group_id: field_u64(&row, "shipGroupID")?,
                     system_id: field_u64(&row, "systemID")?,
                     time: field_u64(&row, "time")?.min(u64::from(u32::MAX)) as u32,
-                })
-            })
-            .collect::<Result<Vec<_>, ApiError>>()?;
+                });
+            }
+        }
         Ok(TopkData {
             lists,
             top_value,
@@ -405,7 +394,11 @@ pub(crate) fn topk_queries(from: u32, to: u32, k: u32) -> TopkQueries {
     let mut builder = SqlBuilder::default();
     let window = time_filter(&mut builder, "k.killmail_time", from, to);
     let totals_sql = format!(
-        "SELECT count() AS total, toUnixTimestamp(max(k.killmail_time)) AS latest FROM kb.kills AS k WHERE {window}"
+        "SELECT '__totals' AS list, toUInt64(0) AS entity_id, count() AS total, \
+         toUInt64(0) AS hits, toUInt64(0) AS killID, toFloat64(0) AS value, \
+         toUInt64(0) AS shipID, toUInt64(0) AS shipGroupID, toUInt64(0) AS systemID, \
+         toUnixTimestamp(max(k.killmail_time)) AS latest, toUInt64(0) AS time \
+         FROM kb.kills AS k WHERE {window}"
     );
     let totals = builder_copy(&builder).finish(totals_sql);
     let limit = builder.u32(k);
@@ -440,7 +433,9 @@ pub(crate) fn topk_queries(from: u32, to: u32, k: u32) -> TopkQueries {
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "SELECT list, entity_id, count() AS hits FROM ( \
+            "SELECT list, entity_id, toUInt64(0) AS total, count() AS hits, \
+             toUInt64(0) AS killID, toFloat64(0) AS value, toUInt64(0) AS shipID, \
+             toUInt64(0) AS shipGroupID, toUInt64(0) AS systemID, toUInt64(0) AS latest, toUInt64(0) AS time FROM ( \
              SELECT pair.1 AS list, pair.2 AS entity_id FROM {table} ARRAY JOIN [{values}] AS pair \
              WHERE {column_window} AND pair.2 != 0) \
              GROUP BY list, entity_id ORDER BY list ASC, hits DESC, entity_id ASC LIMIT {limit} BY list"
@@ -448,9 +443,10 @@ pub(crate) fn topk_queries(from: u32, to: u32, k: u32) -> TopkQueries {
         lists.push((group, builder_copy(&builder).finish(sql)));
     }
     let top_value_sql = format!(
-        "SELECT k.killmail_id AS killID, coalesce(k.value_total, 0.0) AS value, \
+        "SELECT '' AS list, toUInt64(0) AS entity_id, toUInt64(0) AS total, toUInt64(0) AS hits, \
+         k.killmail_id AS killID, coalesce(k.value_total, 0.0) AS value, \
          k.victim_ship_type_id AS shipID, k.victim_ship_group_id AS shipGroupID, \
-         k.solar_system_id AS systemID, toUnixTimestamp(k.killmail_time) AS time \
+         k.solar_system_id AS systemID, toUInt64(0) AS latest, toUnixTimestamp(k.killmail_time) AS time \
          FROM kb.kills AS k WHERE {window} ORDER BY value DESC, killID DESC LIMIT {limit}"
     );
     let top_value = builder.finish(top_value_sql);

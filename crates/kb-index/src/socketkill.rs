@@ -785,12 +785,45 @@ mod tests {
     }
 
     fn default_clickhouse_body(sql: &str) -> String {
+        if sql.contains("UNION ALL") && sql.contains("ARRAY JOIN") {
+            return [
+                r#"{"list":"__totals","total":4,"latest":1700000000}"#,
+                r#"{"list":"ships","entity_id":587,"hits":4}"#,
+                r#"{"list":"ships","entity_id":588,"hits":3}"#,
+                r#"{"list":"ships","entity_id":589,"hits":2}"#,
+                r#"{"list":"ships","entity_id":590,"hits":1}"#,
+                r#"{"list":"shipGroups","entity_id":25,"hits":4}"#,
+                r#"{"list":"systems","entity_id":30000142,"hits":4}"#,
+                r#"{"list":"regions","entity_id":10000002,"hits":4}"#,
+                r#"{"list":"victimCharacter","entity_id":10,"hits":2}"#,
+                r#"{"list":"victimCharacter","entity_id":11,"hits":1}"#,
+                r#"{"list":"victimCharacter","entity_id":12,"hits":1}"#,
+                r#"{"list":"victimCharacter","entity_id":13,"hits":1}"#,
+                r#"{"list":"victimCorp","entity_id":1,"hits":4}"#,
+                r#"{"list":"victimAlliance","entity_id":1,"hits":4}"#,
+                r#"{"list":"victimFaction","entity_id":1,"hits":4}"#,
+                r#"{"list":"finalBlowWeapon","entity_id":1,"hits":4}"#,
+                r#"{"list":"killerCharacter","entity_id":100,"hits":3}"#,
+                r#"{"list":"killerCharacter","entity_id":101,"hits":1}"#,
+                r#"{"list":"killerCharacter","entity_id":102,"hits":1}"#,
+                r#"{"list":"killerCharacter","entity_id":103,"hits":1}"#,
+                r#"{"list":"killerShip","entity_id":588,"hits":4}"#,
+                r#"{"list":"killerCorp","entity_id":1,"hits":4}"#,
+                r#"{"list":"killerAlliance","entity_id":1,"hits":4}"#,
+                r#"{"list":"killerFaction","entity_id":1,"hits":4}"#,
+                r#"{"killID":4,"value":100.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
+                r#"{"killID":3,"value":50.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
+                r#"{"killID":2,"value":50.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
+                r#"{"killID":1,"value":10.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
+            ]
+            .join("\n");
+        }
         if sql.contains("toUnixTimestamp(max(k.killmail_time)) AS latest")
             && sql.contains("count() AS total")
         {
-            return r#"{"total":4,"latest":1700000000}"#.to_owned();
+            return r#"{"list":"__totals","total":4,"latest":1700000000}"#.to_owned();
         }
-        if sql.contains("ARRAY JOIN") && sql.contains("kb.kills AS k") {
+        if sql.contains("ARRAY JOIN") && sql.contains("kb.kills AS k") && sql.contains("kb.attackers AS a") {
             return [
                 r#"{"list":"ships","entity_id":587,"hits":4}"#,
                 r#"{"list":"ships","entity_id":588,"hits":3}"#,
