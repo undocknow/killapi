@@ -30,10 +30,20 @@ use std::{
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_millis(250);
 const RANKING_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const AGGREGATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn route_timeout(path: &str) -> Duration {
     if matches!(path, "/api/topk" | "/api/top10") {
         RANKING_REQUEST_TIMEOUT
+    } else if path == "/api/recentactivity"
+        || path == "/api/recentactivity/"
+        || path == "/api/killmails/count"
+        || path == "/api/history"
+        || path == "/v1/search/status"
+        || path.starts_with("/api/stats/")
+        || (path == "/api/search")
+    {
+        AGGREGATE_REQUEST_TIMEOUT
     } else {
         DEFAULT_REQUEST_TIMEOUT
     }
@@ -386,7 +396,15 @@ mod tests {
     fn ranking_paths_use_extended_timeout() {
         assert_eq!(route_timeout("/api/topk"), RANKING_REQUEST_TIMEOUT);
         assert_eq!(route_timeout("/api/top10"), RANKING_REQUEST_TIMEOUT);
-        assert_eq!(route_timeout("/api/search"), DEFAULT_REQUEST_TIMEOUT);
+        assert_eq!(route_timeout("/api/search"), AGGREGATE_REQUEST_TIMEOUT);
+        assert_eq!(
+            route_timeout("/api/stats/character/1/kills/"),
+            AGGREGATE_REQUEST_TIMEOUT
+        );
+        assert_eq!(
+            route_timeout("/api/recentactivity/"),
+            AGGREGATE_REQUEST_TIMEOUT
+        );
         assert_eq!(route_timeout("/api/kill/1"), DEFAULT_REQUEST_TIMEOUT);
         assert_eq!(
             route_timeout("/v1/search/killmails"),
@@ -400,6 +418,7 @@ mod tests {
             .route("/api/topk", get(slow))
             .route("/api/top10", get(slow))
             .route("/api/search", get(slow))
+            .route("/api/kill/{id}", get(slow))
             .layer(middleware::from_fn(request_timeout));
 
         for path in ["/api/topk", "/api/topk?k=5", "/api/top10?k=1"] {
@@ -412,9 +431,15 @@ mod tests {
         }
 
         let response = app
-            .oneshot(Request::get("/api/search").body(Body::empty()).unwrap())
+            .clone()
+            .oneshot(Request::get("/api/kill/1").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        let response = app
+            .oneshot(Request::get("/api/search").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }
