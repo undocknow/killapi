@@ -26,9 +26,7 @@ impl Analytics {
 
     pub fn from_url_with_timeout(url: impl Into<String>, timeout_ms: u64) -> Self {
         let timeout = Duration::from_millis(timeout_ms.max(1));
-        let client = clickhouse::Client::default()
-            .with_url(url)
-            .with_setting("max_execution_time", timeout.as_secs().max(1).to_string());
+        let client = clickhouse::Client::default().with_url(url);
         Self { client, timeout }
     }
 
@@ -42,8 +40,7 @@ impl Analytics {
         let client = clickhouse::Client::default()
             .with_url(url)
             .with_user(&config.clickhouse_user)
-            .with_password(password)
-            .with_setting("max_execution_time", timeout.as_secs().max(1).to_string());
+            .with_password(password);
         Some(std::sync::Arc::new(Self { client, timeout }))
     }
 
