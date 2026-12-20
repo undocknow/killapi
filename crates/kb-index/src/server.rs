@@ -65,6 +65,7 @@ pub(crate) struct AppState {
     pub(crate) max_limit: usize,
     pub(crate) ranking_scan: Arc<tokio::sync::Semaphore>,
     pub(crate) analytics: Option<Arc<Analytics>>,
+    pub(crate) topk_cache: Arc<tokio::sync::Mutex<Option<(String, std::time::Instant, serde_json::Value)>>>,
 }
 
 impl AppState {
@@ -145,6 +146,7 @@ pub fn router_with_analytics(
             compat,
             max_limit,
             ranking_scan: Arc::new(tokio::sync::Semaphore::new(1)),
+            topk_cache: Arc::new(tokio::sync::Mutex::new(None)),
             analytics,
         })
 }

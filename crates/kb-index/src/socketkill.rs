@@ -498,6 +498,12 @@ async fn top_window(
     k: usize,
 ) -> Result<Value, ApiError> {
     let window = resolve_top_window(query, anchor)?;
+    let cache_key = format!("{}:{}:{}", window.label, window.from, k);
+    if let Some((key, created, value)) = state.topk_cache.lock().await.as_ref() {
+        if key == &cache_key && created.elapsed().as_secs() < 30 {
+            return Ok(value.clone());
+        }
+    }
     let _permit = state
         .ranking_scan
         .acquire()
@@ -549,7 +555,9 @@ async fn top_window(
         let rows = data.lists.get(*key).cloned().unwrap_or_default();
         body.insert((*key).into(), Value::Array(ranked_rows(rows, k)));
     }
-    Ok(Value::Object(body))
+    let value = Value::Object(body);
+    *state.topk_cache.lock().await = Some((cache_key, std::time::Instant::now(), value.clone()));
+    Ok(value)
 }
 
 async fn topk(
@@ -1062,6 +1070,7 @@ mod tests {
                 compat,
                 max_limit: 200,
                 ranking_scan: Arc::new(tokio::sync::Semaphore::new(1)),
+                topk_cache: Arc::new(tokio::sync::Mutex::new(None)),
                 analytics: Some(analytics),
             },
             temp,
