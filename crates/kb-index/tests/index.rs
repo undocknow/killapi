@@ -964,22 +964,20 @@ fn aggregate_clickhouse_body(sql: &str) -> String {
     {
         return r#"{"total":42,"latest":1700000000}"#.to_owned();
     }
-    if sql.contains("countIf(is_kill) AS ships_destroyed") {
+    if sql.contains("sum(losses) AS ships_lost") {
         return r#"{"ships_destroyed":3,"ships_lost":1,"isk_destroyed":300.5,"isk_lost":50.0,"latest":1700000000}"#.to_owned();
     }
     if sql.contains("AS killmail_id") && sql.contains("LIMIT 10") {
         return [r#"{"killmail_id":9}"#, r#"{"killmail_id":8}"#].join("\n");
     }
-    if sql.contains("'characterID' AS kind") {
+    if sql.contains("groupUniqArray") {
         return [
-            r#"{"kind":"characterID","id":20}"#,
-            r#"{"kind":"characterID","id":10}"#,
-            r#"{"kind":"characterID","id":20}"#,
-            r#"{"kind":"corporationID","id":300}"#,
-            r#"{"kind":"allianceID","id":400}"#,
-            r#"{"kind":"factionID","id":500}"#,
-            r#"{"kind":"shipTypeID","id":600}"#,
-            r#"{"kind":"groupID","id":700}"#,
+            r#"{"kind":"characterID","ids":[20,10]}"#,
+            r#"{"kind":"corporationID","ids":[300]}"#,
+            r#"{"kind":"allianceID","ids":[400]}"#,
+            r#"{"kind":"factionID","ids":[500]}"#,
+            r#"{"kind":"shipTypeID","ids":[600]}"#,
+            r#"{"kind":"groupID","ids":[700]}"#,
         ]
         .join("\n");
     }
@@ -1118,7 +1116,7 @@ async fn aggregate_routes_use_clickhouse_and_preserve_shapes() {
     assert!(
         captured
             .iter()
-            .any(|body| body.contains("countIf(is_kill)"))
+            .any(|body| body.contains("sum(losses) AS ships_lost"))
     );
     assert!(
         captured
@@ -1129,7 +1127,7 @@ async fn aggregate_routes_use_clickhouse_and_preserve_shapes() {
     assert!(
         captured
             .iter()
-            .filter(|body| body.contains("countIf(is_kill)"))
+            .filter(|body| body.contains("sum(losses) AS ships_lost"))
             .all(|body| body.contains("{p0:UInt64}"))
     );
 }

@@ -782,28 +782,54 @@ mod tests {
         {
             return r#"{"total":4,"latest":1700000000}"#.to_owned();
         }
-        if sql.contains("'ships' AS list") {
+        if sql.contains("a.character_id AS entity_id") {
             return [
-                r#"{"list":"ships","entity_id":587,"hits":4}"#,
-                r#"{"list":"ships","entity_id":588,"hits":3}"#,
-                r#"{"list":"ships","entity_id":589,"hits":2}"#,
-                r#"{"list":"ships","entity_id":590,"hits":1}"#,
-                r#"{"list":"victimCharacter","entity_id":10,"hits":2}"#,
-                r#"{"list":"victimCharacter","entity_id":11,"hits":1}"#,
-                r#"{"list":"victimCharacter","entity_id":12,"hits":1}"#,
-                r#"{"list":"victimCharacter","entity_id":13,"hits":1}"#,
+                r#"{"entity_id":100,"hits":3}"#,
+                r#"{"entity_id":101,"hits":1}"#,
+                r#"{"entity_id":102,"hits":1}"#,
+                r#"{"entity_id":103,"hits":1}"#,
             ]
             .join("\n");
         }
-        if sql.contains("'killerCharacter' AS list") {
+        if sql.contains("a.ship_type_id AS entity_id") {
+            return r#"{"entity_id":588,"hits":4}"#.to_owned();
+        }
+        if sql.contains("k.victim_ship_type_id AS entity_id") {
             return [
-                r#"{"list":"killerCharacter","entity_id":100,"hits":3}"#,
-                r#"{"list":"killerCharacter","entity_id":101,"hits":1}"#,
-                r#"{"list":"killerCharacter","entity_id":102,"hits":1}"#,
-                r#"{"list":"killerCharacter","entity_id":103,"hits":1}"#,
-                r#"{"list":"killerShip","entity_id":588,"hits":4}"#,
+                r#"{"entity_id":587,"hits":4}"#,
+                r#"{"entity_id":588,"hits":3}"#,
+                r#"{"entity_id":589,"hits":2}"#,
+                r#"{"entity_id":590,"hits":1}"#,
             ]
             .join("\n");
+        }
+        if sql.contains("k.victim_ship_group_id AS entity_id") {
+            return r#"{"entity_id":25,"hits":4}"#.to_owned();
+        }
+        if sql.contains("k.solar_system_id AS entity_id") {
+            return r#"{"entity_id":30000142,"hits":4}"#.to_owned();
+        }
+        if sql.contains("k.region_id AS entity_id") {
+            return r#"{"entity_id":10000002,"hits":4}"#.to_owned();
+        }
+        if sql.contains("k.victim_character_id AS entity_id") {
+            return [
+                r#"{"entity_id":10,"hits":2}"#,
+                r#"{"entity_id":11,"hits":1}"#,
+                r#"{"entity_id":12,"hits":1}"#,
+                r#"{"entity_id":13,"hits":1}"#,
+            ]
+            .join("\n");
+        }
+        if sql.contains("k.victim_corporation_id AS entity_id")
+            || sql.contains("k.victim_alliance_id AS entity_id")
+            || sql.contains("k.victim_faction_id AS entity_id")
+            || sql.contains("k.fb_weapon_type_id AS entity_id")
+        {
+            return r#"{"entity_id":1,"hits":4}"#.to_owned();
+        }
+        if sql.contains("SELECT count() AS total FROM kb.kills AS k") {
+            return r#"{"total":60}"#.to_owned();
         }
         if sql.contains("AS killID") {
             return [
@@ -813,9 +839,6 @@ mod tests {
                 r#"{"killID":1,"value":10.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
             ]
             .join("\n");
-        }
-        if sql.contains("SELECT count() AS total FROM kb.kills AS k") {
-            return r#"{"total":60}"#.to_owned();
         }
         String::new()
     }
