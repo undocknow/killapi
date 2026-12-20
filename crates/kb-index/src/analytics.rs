@@ -441,8 +441,8 @@ pub(crate) fn topk_queries(from: u32, to: u32, k: u32) -> TopkQueries {
             .join(", ");
         let sql = format!(
             "SELECT list, entity_id, count() AS hits FROM ( \
-             SELECT list, entity_id FROM {table} ARRAY JOIN [{values}] AS (list, entity_id) \
-             WHERE {column_window} AND entity_id != 0) \
+             SELECT pair.1 AS list, pair.2 AS entity_id FROM {table} ARRAY JOIN [{values}] AS pair \
+             WHERE {column_window} AND pair.2 != 0) \
              GROUP BY list, entity_id ORDER BY list ASC, hits DESC, entity_id ASC LIMIT {limit} BY list"
         );
         lists.push((group, builder_copy(&builder).finish(sql)));
