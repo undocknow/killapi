@@ -7,6 +7,10 @@ use std::{net::SocketAddr, path::PathBuf};
 pub struct Config {
     pub data_dir: PathBuf,
     pub store_view: String,
+    pub clickhouse_url: String,
+    pub clickhouse_user: String,
+    pub clickhouse_password_env: String,
+    pub clickhouse_timeout_ms: u64,
     pub listen: Listeners,
     pub metrics_listen: SocketAddr,
     pub block_cache_bytes: u64,
@@ -27,6 +31,10 @@ impl Default for Config {
         Self {
             data_dir: "/var/lib/killapi".into(),
             store_view: "file:/var/lib/killapi".into(),
+            clickhouse_url: "http://127.0.0.1:8123".into(),
+            clickhouse_user: "kb_graphql".into(),
+            clickhouse_password_env: "KB_CH_API_PASSWORD".into(),
+            clickhouse_timeout_ms: 5_000,
             listen: Listeners(vec![
                 "unix:/run/killapi/index.sock"
                     .parse()
@@ -74,6 +82,20 @@ impl Config {
             "commit_every_docs must be nonzero"
         );
         anyhow::ensure!(self.max_limit > 0, "max_limit must be nonzero");
+        anyhow::ensure!(
+            self.clickhouse_timeout_ms > 0,
+            "clickhouse_timeout_ms must be nonzero"
+        );
+        if !self.clickhouse_url.trim().is_empty() {
+            anyhow::ensure!(
+                !self.clickhouse_user.trim().is_empty(),
+                "clickhouse_user must be nonempty when clickhouse_url is set"
+            );
+            anyhow::ensure!(
+                !self.clickhouse_password_env.trim().is_empty(),
+                "clickhouse_password_env must be nonempty when clickhouse_url is set"
+            );
+        }
         anyhow::ensure!(
             self.store_view.starts_with("file:")
                 || self.store_view.starts_with("unix:")

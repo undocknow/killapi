@@ -31,8 +31,10 @@ KB_SESSION_KEY='<32 bytes, base64>'
 KB_TOKEN_KEY='<32 bytes, base64>'
 KB_TOKEN_KEY_PREV='<previous 32-byte base64 key, when rotating>'
 KB_CH_ETL_PASSWORD='<ClickHouse ETL password>'
-KB_CH_API_PASSWORD='<ClickHouse GraphQL password>'
+KB_CH_API_PASSWORD='<ClickHouse GraphQL/kb-index read password>'
 ```
+
+`kb-index` reads ClickHouse through its `clickhouse_url`, `clickhouse_user`, `clickhouse_password_env` (`KB_CH_API_PASSWORD`), and `clickhouse_timeout_ms` settings in `index.toml`. Set `clickhouse_url = ""` to disable ClickHouse; aggregate routes then return 503 instead of falling back to raw scans. The supplied `config/index.toml` enables `kb_graphql` on `http://127.0.0.1:8123` with a 5-second query timeout.
 
 `KB_USER_AGENT` is used by the one-shot `kb-admin` jobs. The other jobs use their own `user_agent` TOML setting. `KB_TOKEN_KEY_PREV` is optional. After installation:
 
@@ -75,13 +77,15 @@ Use these Cloudflare behaviors in addition to the native rules:
 - Bypass `/api/feed/stream`, `/socket.io/*`, `/poll/*`, `/listen.php`, `/post/*`, and `/api/killmail/add/*`. Long-poll responses must not be shared between clients. `/api/feed/stream` uses the same buffering and heartbeat requirements as `/v1/stream`; Socket.IO and killmail.stream polls use shorter 20–75 second proxy read timeouts.
 - Keep the origin lockdown and per-IP limits on these routes. The compatibility APIs use the existing search, key-value, submission, and stream zones. `/api/feed/stream` and `/socket.io/*` count toward the stream connection limit.
 
-### Ranking request budget
+### Aggregate query budget
 
-`kb-index` applies a 250ms request timeout to ordinary routes and a 10-second timeout to `/api/topk` and `/api/top10`, which may scan up to the newest 100,000 matching records and extract each raw killmail. The ranking timeout is a bounded safety net, not an unbounded scan: the first cursor page is still capped at 100,000 records and older records in the window are omitted with `truncated: true`. A timed-out request returns 408 with no partial body and is logged by `slow_request`.
+`kb-index` applies a 250ms request timeout to ordinary routes and a 10-second timeout to `/api/topk` and `/api/top10`. Ranking requests run aggregate SQL over ClickHouse `kb.kills` and `kb.attackers` (join on `killmail_id` and `killmail_time`) with a full fixed `[from, to)` window; they no longer scan Tantivy or load raw store bodies, and there is no 100,000-record truncation. `sampleSize` is the full window count and `truncated` stays `false` for response compatibility. ClickHouse queries have a separate `clickhouse_timeout_ms` bound (default 5 seconds) and ranking responses carry `dataThrough` (newest matching `killmail_time`) beside `generatedAt`.
 
-Ranking responses carry `Cache-Control: public, max-age=60` so Cloudflare and nginx can cache them with respect-origin semantics. `kb-index` also gates ranking scans with a one-permit in-process semaphore: concurrent requests wait up to the 10-second timeout for the active scan instead of multiplying 100k-record RSS, and scan memory does not grow with the number of concurrent ranking requests.
+The same ClickHouse backend serves `/api/stats/{kind}/{id}/{sort}/`, `/api/recentactivity/`, `/api/history` daily counts, `/api/killmails/count`, and the SocketKill `/api/search` `total` count. Search page records remain Tantivy/raw-store reads. All aggregate SQL is parameterized, windows/limits are bounded, and a disabled or failing ClickHouse returns a clear 503 `unavailable` rather than a raw-store 408 fallback. ClickHouse freshness is surfaced as `dataThrough` on topk/stats and as `clickhouse.latest`/`clickhouse.lagSeconds` on `/v1/search/status`; operators should compare these with `generatedAt`/current time because `kb-olap` can lag live ingest.
 
-If ranking latency still exceeds the edge budget, the cheaper bounded approach is to lower the ranking scan cap or memoize short-lived ranking responses by `(window, anchor bucket, k)` rather than scanning 100,000 bodies per request. Aggregating directly from Tantivy summaries would avoid raw-body extraction for most lists, but full attacker rankings would require storing attacker IDs in the index and rebuilding it; no new data store is needed. Keep the 10-second timeout below the edge/worker request budget.
+Ranking responses carry `Cache-Control: public, max-age=60` so Cloudflare and nginx can cache them with respect-origin semantics. A one-permit in-process semaphore serializes ranking query batches per `kb-index` process. A request that exceeds the 10-second route budget returns 408 without a partial body and is logged by `slow_request`; a ClickHouse query timeout/failure returns 503. If latency still exceeds the edge budget, cache or shorten `clickhouse_timeout_ms`; no 100k raw scan remains.
+
+`kb-olap` now computes `kb.kills.value_total` from `data_dir/prices`; topk `topValue` and stats ISK totals depend on that column. Existing ClickHouse rows written before this change have `value_total = NULL` and require an OLAP backfill/rebuild (re-ingest or rebuild `kb.kills`) for correct ISK values. Attacker group rankings and recentactivity group expansion also depend on `kb.dim_type` being populated by the normal dimension sync (`dim_type.group_id`); keep dims in sync with `kb-admin dims`.
 
 Provider response formats and unsupported auxiliary endpoints are documented in `docs/COMPATIBILITY.md`.
 
@@ -96,7 +100,7 @@ Scrape the localhost metrics listeners and alert on both service health and data
 | Feed errors | Alert on a sustained increase in `kb_feed_errors_total` or `kb_feed_skipped_total`, and on `kb_esi_polls_total{outcome="needs_reauth"}` or `forbidden_role`. Reauthorize the affected character or restore the Director role. |
 | Ingestion | Alert on rising `kb_ingest_upstream_total`, `kb_ingest_bad_pair_total`, `kb_ingest_bad_body_total`, `kb_ingest_suspensions_total`, or a persistently full queue from `/internal/v1/queue`. Check ESI rate-limit pauses before increasing the token budget. |
 | Store | Alert on a `kb_store_conflicts_total` increase, a failed `kb-store verify`, and free space below the configured `min_free_bytes` (5 GiB in the supplied config). Keep the HDD bulk filesystem and the SSD/journal filesystem separate in capacity checks. |
-| Derived tiers | Alert on `kb_olap_lag_events` remaining above its normal baseline, `kb_olap_errors_total` increasing, and a growing `/v1/search/status` `lag_events`. Also monitor `kb_extract_errors_total` and the index/OLAP quarantine logs. |
+| Derived tiers | Alert on `kb_olap_lag_events` remaining above its normal baseline, `kb_olap_errors_total` increasing, `/v1/search/status` `clickhouse.lagSeconds` exceeding the normal OLAP lag, ClickHouse aggregate 503s, and a growing `/v1/search/status` `lag_events`. Also monitor `kb_extract_errors_total` and the index/OLAP quarantine logs. |
 | SSE | Alert on `kb_stream_connections` near the configured cap, `kb_stream_lagged_total`, `kb_stream_queue_full_total`, `kb_stream_broadcast_lagged_total`, and `kb_stream_rejected_global_total` or `kb_stream_rejected_per_ip_total`. A full client queue is a slow client, not a reason to raise the unbounded buffer. |
 | GraphQL | Alert on `kb_graphql_query_errors_total` and ClickHouse health. A query timeout should be addressed with the time window or query shape, not by removing the ClickHouse read limits. |
 | Schema drift | Alert on the textfile gauge `kb_schema_watch_changed == 1` in `/var/lib/killapi/schema-watch.prom`. The schema-watch service exits 3 on a detected change; that is a successful watch with an operator decision required, not a failed timer. |

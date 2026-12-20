@@ -1,4 +1,5 @@
 use crate::{
+    analytics::Analytics,
     config::Config,
     etl::{Etl, SearchStatus, open_store},
     search::{PathFilter, RawSearchParams, SearchParams, execute},
@@ -13,7 +14,7 @@ use axum::{
     routing::{get, options},
 };
 use kb_core::{
-    compat::CompatBuilder,
+    compat::{CompatBuilder, rfc3339_millis},
     dims::Dims,
     http::{
         ApiError, CacheControl, metrics_recorder, open_cors, serve_all, serve_metrics,
@@ -53,9 +54,27 @@ pub(crate) struct AppState {
     pub(crate) compat: CompatBuilder,
     pub(crate) max_limit: usize,
     pub(crate) ranking_scan: Arc<tokio::sync::Semaphore>,
+    pub(crate) analytics: Option<Arc<Analytics>>,
+}
+
+impl AppState {
+    pub(crate) fn analytics(&self) -> Result<Arc<Analytics>, ApiError> {
+        self.analytics.clone().ok_or_else(|| {
+            ApiError::unavailable("ClickHouse aggregate backend is not configured", 60)
+        })
+    }
 }
 
 pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
+    let analytics = Analytics::from_config(etl.config());
+    router_with_analytics(etl, max_limit, analytics)
+}
+
+pub fn router_with_analytics(
+    etl: Arc<Etl>,
+    max_limit: usize,
+    analytics: Option<Arc<Analytics>>,
+) -> Router {
     let public = Router::new()
         .route("/v1/search/killmails", get(search).options(cors_preflight))
         .route("/v1/search/status", get(status).options(cors_preflight))
@@ -116,6 +135,7 @@ pub fn router(etl: Arc<Etl>, max_limit: usize) -> Router {
             compat,
             max_limit,
             ranking_scan: Arc::new(tokio::sync::Semaphore::new(1)),
+            analytics,
         })
 }
 
@@ -186,7 +206,33 @@ async fn status(State(state): State<AppState>) -> Result<Response, ApiError> {
         .status()
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
-    Ok(json_response(status, CacheControl::public(5)))
+    let mut value =
+        serde_json::to_value(status).map_err(|error| ApiError::internal(error.to_string()))?;
+    if let Some(analytics) = &state.analytics {
+        match analytics.latest().await {
+            Ok(latest) => {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs()
+                    .min(u64::from(u32::MAX)) as u32;
+                value["clickhouse"] = serde_json::json!({
+                    "latest": if latest == 0 {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::json!(rfc3339_millis(latest))
+                    },
+                    "lagSeconds": now.saturating_sub(latest),
+                });
+            }
+            Err(error) => {
+                value["clickhouse"] = serde_json::json!({
+                    "error": error.body.message,
+                });
+            }
+        }
+    }
+    Ok(json_response(value, CacheControl::public(5)))
 }
 
 fn path_id(value: &str) -> Result<u64, ApiError> {

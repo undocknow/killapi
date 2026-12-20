@@ -1,4 +1,5 @@
 use crate::{
+    analytics::StatsScope,
     compat::{scan, store_error},
     search::{Role as SearchRole, SearchParams},
     server::AppState,
@@ -12,13 +13,13 @@ use axum::{
     routing::get,
 };
 use kb_core::{
-    compat::{CompatRecord, Space as CompatSpace},
+    compat::{CompatRecord, Space as CompatSpace, rfc3339_millis},
     http::{ApiError, CacheControl, open_cors},
     time::{parse_esi_time, rfc3339},
 };
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -652,60 +653,19 @@ async fn stats(
     if sort != "kills" && sort != "isk" {
         return Ok(error_response("sort must be kills or isk"));
     }
-    let entity = Entity {
-        kind: entity_kind,
-        id,
+    let Some(scope) = stats_scope(entity_kind, id) else {
+        return Ok(error_response(format!(
+            "{kind} is not a supported entity type"
+        )));
     };
-    let mut params = SearchParams::default();
-    add_entity_to_params(&mut params, entity_kind, id);
-    let records = scan(
-        &state.etl,
-        &state.store,
-        &state.compat,
-        params,
-        None,
-        |record| entity_matches(record, &entity, Role::Any, state.compat.dims(), false),
-    )
-    .await?;
-    let mut destroyed = 0_u64;
-    let mut lost = 0_u64;
-    let mut isk_destroyed = 0.0_f64;
-    let mut isk_lost = 0.0_f64;
-    let mut points_destroyed = 0_u64;
-    let mut points_lost = 0_u64;
-    let mut top = Vec::<(u64, f64, u32)>::new();
-    for record in &records {
-        let is_kill = entity_matches(record, &entity, Role::Kills, state.compat.dims(), false);
-        let is_loss = entity_matches(record, &entity, Role::Losses, state.compat.dims(), false);
-        if is_kill {
-            destroyed += 1;
-            isk_destroyed += record.zkb.total_value;
-            points_destroyed += u64::from(record.zkb.points);
-        }
-        if is_loss {
-            lost += 1;
-            isk_lost += record.zkb.total_value;
-            points_lost += u64::from(record.zkb.points);
-        }
-        if is_kill || is_loss {
-            top.push((
-                record.extracted.id,
-                record.zkb.total_value,
-                record.record.ingested_at,
-            ));
-        }
-    }
-    top.sort_by(|left, right| {
-        right
-            .1
-            .total_cmp(&left.1)
-            .then_with(|| right.0.cmp(&left.0))
-    });
-    let top_isk = top
-        .iter()
-        .take(10)
-        .map(|(id, _, _)| *id)
-        .collect::<Vec<_>>();
+    let data = state.analytics()?.stats(scope).await?;
+    let destroyed = data.ships_destroyed;
+    let lost = data.ships_lost;
+    let isk_destroyed = data.isk_destroyed;
+    let isk_lost = data.isk_lost;
+    let points_destroyed = data.ships_destroyed;
+    let points_lost = data.ships_lost;
+    let top_isk = data.top_ids;
     let mut info = json!({ "type": kind, "id": id });
     let name = match entity_kind {
         EntityKind::System => u32::try_from(id)
@@ -729,6 +689,11 @@ async fn stats(
         json!({
             "type": kind,
             "id": id,
+            "dataThrough": if data.latest == 0 {
+                Value::Null
+            } else {
+                json!(rfc3339_millis(data.latest))
+            },
             "shipsDestroyed": destroyed,
             "shipsLost": lost,
             "iskDestroyed": isk_destroyed,
@@ -747,6 +712,21 @@ async fn stats(
         false,
         CacheControl::public(600),
     ))
+}
+
+fn stats_scope(kind: EntityKind, id: u64) -> Option<StatsScope> {
+    Some(match kind {
+        EntityKind::Character => StatsScope::Character(id),
+        EntityKind::Corporation => StatsScope::Corporation(id),
+        EntityKind::Alliance => StatsScope::Alliance(id),
+        EntityKind::Faction => StatsScope::Faction(id),
+        EntityKind::ShipType => StatsScope::ShipType(id),
+        EntityKind::Group => StatsScope::Group(id),
+        EntityKind::System => StatsScope::System(id),
+        EntityKind::Constellation => StatsScope::Constellation(id),
+        EntityKind::Region => StatsScope::Region(id),
+        EntityKind::Location | EntityKind::War => return None,
+    })
 }
 
 fn parse_entity_kind(kind: &str) -> Option<EntityKind> {
@@ -817,72 +797,21 @@ async fn version() -> Response {
 
 async fn recent_activity(State(state): State<AppState>) -> Result<Response, ApiError> {
     let now = now_seconds();
-    let params = SearchParams {
-        from: Some(now.saturating_sub(90 * 86_400)),
-        to: Some(now.saturating_sub(WITHHOLD_SECONDS).saturating_add(1)),
-        ..Default::default()
-    };
-    let records = scan(
-        &state.etl,
-        &state.store,
-        &state.compat,
-        params,
-        None,
-        |_| true,
-    )
-    .await?;
-    let mut characters = BTreeSet::new();
-    let mut corporations = BTreeSet::new();
-    let mut alliances = BTreeSet::new();
-    let mut factions = BTreeSet::new();
-    let mut ships = BTreeSet::new();
-    let mut groups = BTreeSet::new();
-    for record in &records {
-        let victim = &record.extracted.victim;
-        for (target, value) in [
-            (&mut characters, victim.character),
-            (&mut corporations, victim.corporation),
-            (&mut alliances, victim.alliance),
-            (&mut factions, victim.faction),
-        ] {
-            if let Some(value) = value.filter(|value| *value != 0) {
-                target.insert(value);
-            }
-        }
-        ships.insert(victim.ship_type);
-        if victim.ship_group != 0 {
-            groups.insert(u64::from(victim.ship_group));
-        }
-        for attacker in &record.extracted.attackers {
-            for (target, value) in [
-                (&mut characters, attacker.character),
-                (&mut corporations, attacker.corporation),
-                (&mut alliances, attacker.alliance),
-                (&mut factions, attacker.faction),
-            ] {
-                if let Some(value) = value.filter(|value| *value != 0) {
-                    target.insert(value);
-                }
-            }
-            if let Some(ship) = attacker.ship_type {
-                ships.insert(ship);
-                if let Ok(ship) = u32::try_from(ship) {
-                    let group = state.compat.dims().type_hierarchy(ship).0;
-                    if group != 0 {
-                        groups.insert(u64::from(group));
-                    }
-                }
-            }
-        }
-    }
+    let activity = state
+        .analytics()?
+        .recent_activity(
+            now.saturating_sub(90 * 86_400),
+            now.saturating_sub(WITHHOLD_SECONDS).saturating_add(1),
+        )
+        .await?;
     Ok(json_response(
         json!({
-            "characterID": characters,
-            "corporationID": corporations,
-            "allianceID": alliances,
-            "factionID": factions,
-            "shipTypeID": ships,
-            "groupID": groups,
+            "characterID": activity.characters,
+            "corporationID": activity.corporations,
+            "allianceID": activity.alliances,
+            "factionID": activity.factions,
+            "shipTypeID": activity.ships,
+            "groupID": activity.groups,
         }),
         false,
         CacheControl::public(600),

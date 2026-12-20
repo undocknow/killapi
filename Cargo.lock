@@ -2703,6 +2703,7 @@ dependencies = [
  "axum",
  "bytes",
  "clap",
+ "clickhouse",
  "futures-util",
  "hex",
  "http",

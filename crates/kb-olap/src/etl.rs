@@ -13,6 +13,7 @@ use kb_core::{
     dims::{Dims, DimsError},
     extract::{EXTRACTOR_VERSION, ExtractError, ExtractorRegistry, Quarantine},
     http::{metrics_recorder, serve_metrics, shutdown_signal},
+    prices::PriceHistory,
     store::{
         EventKind, FormatInfo, LocalStore, ReaderOpts, Record, RemoteStore, StoreError, StoreView,
     },
@@ -77,6 +78,7 @@ pub struct Etl {
     pub store: OpenedStore,
     pub client: clickhouse::Client,
     pub dims: Arc<Dims>,
+    pub prices: PriceHistory,
     pub registry: ExtractorRegistry,
     pub quarantine: Quarantine,
     pub tables: TableSet,
@@ -118,11 +120,13 @@ impl Etl {
         dims: Arc<Dims>,
     ) -> Result<Arc<Self>> {
         let quarantine = Quarantine::for_tier(&config.data_dir, "olap")?;
+        let prices = PriceHistory::new(config.data_dir.join("prices"));
         Ok(Arc::new(Self {
             config,
             store,
             client,
             dims,
+            prices,
             registry: ExtractorRegistry::new(),
             quarantine,
             tables: TableSet::default(),
@@ -317,11 +321,12 @@ impl Etl {
                 kb_core::store::FormatOrigin::Esi,
             ),
         };
-        match rows::extract_record(
+        match rows::extract_record_with_prices(
             &record,
             &format,
             &self.registry,
             &self.dims,
+            &self.prices,
             seq,
             self.config.items,
         ) {

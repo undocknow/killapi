@@ -1,5 +1,6 @@
 use crate::{
-    compat::{count, scan, scan_head},
+    analytics::SocketCountFilter,
+    compat::scan,
     evekill,
     search::{Role, SearchParams},
     server::AppState,
@@ -25,8 +26,23 @@ use std::{
 };
 
 const PAGE_SIZE: usize = 50;
-const TOP_SCAN_LIMIT: usize = 100_000;
 const TOP_DEFAULT_K: usize = 10;
+const TOP_LIST_KEYS: &[&str] = &[
+    "ships",
+    "shipGroups",
+    "systems",
+    "regions",
+    "victimCharacter",
+    "victimCorp",
+    "victimAlliance",
+    "victimFaction",
+    "finalBlowWeapon",
+    "killerCharacter",
+    "killerShip",
+    "killerCorp",
+    "killerAlliance",
+    "killerFaction",
+];
 const TOP_MAX_K: usize = 100;
 const HOUR: u32 = 3_600;
 const DAY: u32 = 86_400;
@@ -213,17 +229,23 @@ async fn socket_search(state: &AppState, query: SearchQuery) -> Result<Value, Ap
     let attacker = ids(query.attacker.as_deref(), "attacker")?;
     let attacker_corp = ids(query.attacker_corp.as_deref(), "attackerCorp")?;
     let attacker_alliance = ids(query.attacker_alliance.as_deref(), "attackerAlliance")?;
+    let ship_type = ids(query.ship_type.as_deref(), "shipType")?;
+    let ship_group = ids(query.ship_group.as_deref(), "shipGroup")?;
+    let system = ids(query.system.as_deref(), "system")?;
+    let region = ids(query.region.as_deref(), "region")?;
     let spaces = space_filter(query.space.as_deref())?;
+    let window_from = duration(query.window.as_deref())?;
+    let from = window_from.map(|window| now().saturating_sub(window));
     let mut params = SearchParams {
         character: victim.clone(),
         corporation: victim_corp.clone(),
         alliance: victim_alliance.clone(),
-        ship_type: ids(query.ship_type.as_deref(), "shipType")?,
-        ship_group: ids(query.ship_group.as_deref(), "shipGroup")?,
-        system: ids(query.system.as_deref(), "system")?,
-        region: ids(query.region.as_deref(), "region")?,
+        ship_type: ship_type.clone(),
+        ship_group: ship_group.clone(),
+        system: system.clone(),
+        region: region.clone(),
         role: Role::Victim,
-        from: duration(query.window.as_deref())?.map(|window| now().saturating_sub(window)),
+        from,
         limit: PAGE_SIZE,
         ..SearchParams::default()
     };
@@ -267,14 +289,29 @@ async fn socket_search(state: &AppState, query: SearchQuery) -> Result<Value, Ap
                 .is_none_or(|max| record.zkb.attacker_count <= max)
             && query.solo.is_none_or(|solo| e.solo == solo)
     };
-    let total = count(
-        &state.etl,
-        &state.store,
-        &state.compat,
-        params.clone(),
-        &predicate,
-    )
-    .await?;
+    let total = state
+        .analytics()?
+        .socket_search_count(&SocketCountFilter {
+            victim_character: &victim,
+            victim_corporation: &victim_corp,
+            victim_alliance: &victim_alliance,
+            attacker_generic: &attacker,
+            attacker_corporation: &attacker_corp,
+            attacker_alliance: &attacker_alliance,
+            ship_type: &ship_type,
+            ship_group: &ship_group,
+            system: &system,
+            region: &region,
+            spaces: &spaces,
+            min_value,
+            max_value,
+            min_attackers: query.min_attackers,
+            max_attackers: query.max_attackers,
+            solo: query.solo,
+            from,
+            dims: state.compat.dims().as_ref(),
+        })
+        .await?;
     let records = scan(
         &state.etl,
         &state.store,
@@ -295,7 +332,7 @@ async fn socket_search(state: &AppState, query: SearchQuery) -> Result<Value, Ap
         "total": total,
         "page": page,
         "pageSize": PAGE_SIZE,
-        "hasMore": offset.saturating_add(kills.len()) < total,
+        "hasMore": (offset as u64).saturating_add(kills.len() as u64) < total,
         "hasPrev": page > 1,
     }))
 }
@@ -386,36 +423,10 @@ async fn filter_source(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
-#[derive(Default)]
-struct Aggregate {
-    ships: BTreeMap<u64, usize>,
-    groups: BTreeMap<u64, usize>,
-    systems: BTreeMap<u64, usize>,
-    regions: BTreeMap<u64, usize>,
-    victim_characters: BTreeMap<u64, usize>,
-    victim_corps: BTreeMap<u64, usize>,
-    victim_alliances: BTreeMap<u64, usize>,
-    victim_factions: BTreeMap<u64, usize>,
-    weapons: BTreeMap<u64, usize>,
-    killer_characters: BTreeMap<u64, usize>,
-    killer_ships: BTreeMap<u64, usize>,
-    killer_corps: BTreeMap<u64, usize>,
-    killer_alliances: BTreeMap<u64, usize>,
-    killer_factions: BTreeMap<u64, usize>,
-}
-
-fn bump<K: Ord>(map: &mut BTreeMap<K, usize>, key: Option<K>) {
-    if let Some(key) = key {
-        *map.entry(key).or_default() += 1;
-    }
-}
-
-fn ranked(map: BTreeMap<u64, usize>, k: usize) -> Vec<Value> {
-    let mut entries = map.into_iter().collect::<Vec<_>>();
-    entries.sort_by_key(|(id, count)| (std::cmp::Reverse(*count), *id));
-    entries
-        .into_iter()
-        .take(k)
+fn ranked_rows(mut rows: Vec<(u64, u64)>, k: usize) -> Vec<Value> {
+    rows.sort_by_key(|(id, count)| (std::cmp::Reverse(*count), *id));
+    rows.truncate(k);
+    rows.into_iter()
         .map(|(id, count)| json!({"id": id, "count": count, "name": Value::Null}))
         .collect()
 }
@@ -484,7 +495,6 @@ async fn top_window(
     state: &AppState,
     query: &TopQuery,
     anchor: u32,
-    limit: usize,
     k: usize,
 ) -> Result<Value, ApiError> {
     let window = resolve_top_window(query, anchor)?;
@@ -493,21 +503,53 @@ async fn top_window(
         .acquire()
         .await
         .map_err(|_| ApiError::internal("ranking scan gate closed"))?;
-    let params = SearchParams {
-        from: Some(window.from),
-        to: Some(window.to),
-        ..SearchParams::default()
-    };
-    let (records, truncated) =
-        scan_head(&state.etl, &state.store, &state.compat, params, limit).await?;
-    Ok(top_records(
-        records,
-        state.compat.dims(),
-        &window,
-        anchor,
-        truncated,
-        k,
-    ))
+    let data = state.analytics()?.topk(window.from, window.to, k).await?;
+    let dims = state.compat.dims();
+    let top_value = data
+        .top_value
+        .into_iter()
+        .take(k)
+        .map(|row| {
+            let ship_id = u32::try_from(row.ship_id).ok();
+            let ship_name = ship_id
+                .and_then(|id| dims.type_info(id))
+                .map(|info| info.name);
+            let group_id = u32::try_from(row.ship_group_id).ok();
+            let group = group_id.and_then(|id| dims.group(id));
+            json!({
+                "killID": row.kill_id, "value": row.value,
+                "shipID": row.ship_id, "shipName": ship_name, "victimName": Value::Null,
+                "shipGroupID": row.ship_group_id,
+                "shipGroupName": group.map(|group| group.name),
+                "category": group.and_then(|group| dims.category_name(group.category_id)),
+                "isStructure": group.map(|group| group.category_id == 65),
+                "victimCorporationName": Value::Null,
+                "systemID": row.system_id, "time": rfc3339_millis(row.time),
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut body = Map::new();
+    body.insert("window".into(), json!(window.label));
+    body.insert("from".into(), json!(rfc3339_millis(window.from)));
+    body.insert("to".into(), json!(rfc3339_millis(window.to)));
+    body.insert("generatedAt".into(), json!(rfc3339_millis(anchor)));
+    body.insert(
+        "dataThrough".into(),
+        if data.latest == 0 {
+            Value::Null
+        } else {
+            json!(rfc3339_millis(data.latest))
+        },
+    );
+    body.insert("k".into(), json!(k));
+    body.insert("sampleSize".into(), json!(data.total));
+    body.insert("truncated".into(), json!(false));
+    body.insert("topValue".into(), Value::Array(top_value));
+    for key in TOP_LIST_KEYS {
+        let rows = data.lists.get(*key).cloned().unwrap_or_default();
+        body.insert((*key).into(), Value::Array(ranked_rows(rows, k)));
+    }
+    Ok(Value::Object(body))
 }
 
 async fn topk(
@@ -516,92 +558,13 @@ async fn topk(
 ) -> Result<Response, ApiError> {
     let k = resolve_k(query.k.as_deref())?;
     let anchor = now();
-    let value = top_window(&state, &query, anchor, TOP_SCAN_LIMIT, k).await?;
+    let value = top_window(&state, &query, anchor, k).await?;
     let mut response = Json(value).into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         CacheControl::public(60).header_value(),
     );
     Ok(response)
-}
-
-fn top_records(
-    records: Vec<CompatRecord>,
-    dims: &kb_core::dims::Dims,
-    window: &TopWindow,
-    generated_at: u32,
-    truncated: bool,
-    k: usize,
-) -> Value {
-    let mut aggregate = Aggregate::default();
-    let mut valuable = Vec::with_capacity(records.len());
-    for record in &records {
-        let e = &record.extracted;
-        bump(&mut aggregate.ships, Some(e.victim.ship_type));
-        bump(&mut aggregate.groups, Some(u64::from(e.victim.ship_group)));
-        bump(&mut aggregate.systems, Some(e.system));
-        bump(&mut aggregate.regions, Some(u64::from(e.region)));
-        bump(&mut aggregate.victim_characters, e.victim.character);
-        bump(&mut aggregate.victim_corps, e.victim.corporation);
-        bump(&mut aggregate.victim_alliances, e.victim.alliance);
-        bump(&mut aggregate.victim_factions, e.victim.faction);
-        for attacker in &e.attackers {
-            bump(&mut aggregate.killer_characters, attacker.character);
-            bump(&mut aggregate.killer_ships, attacker.ship_type);
-            bump(&mut aggregate.killer_corps, attacker.corporation);
-            bump(&mut aggregate.killer_alliances, attacker.alliance);
-            bump(&mut aggregate.killer_factions, attacker.faction);
-        }
-        if let Some(final_blow) = &e.final_blow {
-            bump(&mut aggregate.weapons, final_blow.weapon_type);
-        }
-        valuable.push(record);
-    }
-    valuable.sort_by(|a, b| {
-        b.zkb
-            .total_value
-            .total_cmp(&a.zkb.total_value)
-            .then_with(|| b.extracted.id.cmp(&a.extracted.id))
-    });
-    let top_value = valuable
-        .into_iter()
-        .take(k)
-        .map(|record| {
-            let ship_name = u32::try_from(record.extracted.victim.ship_type)
-                .ok()
-                .and_then(|id| dims.type_info(id))
-                .map(|info| info.name);
-            let group = dims.group(record.extracted.victim.ship_group);
-            json!({
-                "killID": record.extracted.id, "value": record.zkb.total_value,
-                "shipID": record.extracted.victim.ship_type, "shipName": ship_name, "victimName": Value::Null,
-                "shipGroupID": record.extracted.victim.ship_group,
-                "shipGroupName": group.map(|group| group.name),
-                "category": group.and_then(|group| dims.category_name(group.category_id)),
-                "isStructure": group.map(|group| group.category_id == 65),
-                "victimCorporationName": Value::Null,
-                "systemID": record.extracted.system, "time": rfc3339_millis(record.extracted.time),
-            })
-        })
-        .collect::<Vec<_>>();
-    json!({
-        "window": window.label,
-        "from": rfc3339_millis(window.from),
-        "to": rfc3339_millis(window.to),
-        "generatedAt": rfc3339_millis(generated_at),
-        "k": k,
-        "sampleSize": records.len(), "truncated": truncated, "topValue": top_value,
-        "ships": ranked(aggregate.ships, k), "shipGroups": ranked(aggregate.groups, k),
-        "systems": ranked(aggregate.systems, k), "regions": ranked(aggregate.regions, k),
-        "victimCharacter": ranked(aggregate.victim_characters, k),
-        "victimCorp": ranked(aggregate.victim_corps, k), "victimAlliance": ranked(aggregate.victim_alliances, k),
-        "victimFaction": ranked(aggregate.victim_factions, k),
-        "finalBlowWeapon": ranked(aggregate.weapons, k),
-        "killerCharacter": ranked(aggregate.killer_characters, k),
-        "killerShip": ranked(aggregate.killer_ships, k),
-        "killerCorp": ranked(aggregate.killer_corps, k), "killerAlliance": ranked(aggregate.killer_alliances, k),
-        "killerFaction": ranked(aggregate.killer_factions, k),
-    })
 }
 
 async fn entity(
@@ -763,6 +726,7 @@ fn kill_detail(record: &CompatRecord, dims: &kb_core::dims::Dims) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Analytics;
     use axum::{
         body::Body,
         http::{Request, StatusCode},
@@ -772,8 +736,89 @@ mod tests {
         ids::Hash20,
         store::{Event, FormatInfo, FormatOrigin, Record, RemoteState, StoreError, StoreView},
     };
-    use std::{future::Future, pin::Pin, sync::Arc};
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{Arc, Mutex},
+    };
     use tower::ServiceExt;
+
+    async fn mock_clickhouse(
+        handler: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> (Arc<Analytics>, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&bodies);
+        let handler = Arc::new(handler);
+        let handler_clone = Arc::clone(&handler);
+        let app = Router::new().fallback(move |request: axum::extract::Request| {
+            let bodies = Arc::clone(&captured);
+            let handler = Arc::clone(&handler_clone);
+            async move {
+                let body = axum::body::to_bytes(request.into_body(), 16 * 1024 * 1024)
+                    .await
+                    .unwrap();
+                let sql = String::from_utf8_lossy(&body).into_owned();
+                bodies.lock().unwrap().push(sql.clone());
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .body(Body::from(handler(&sql)))
+                    .unwrap()
+            }
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (
+            Arc::new(Analytics::from_url(format!("http://{addr}"))),
+            bodies,
+        )
+    }
+
+    fn default_clickhouse_body(sql: &str) -> String {
+        if sql.contains("toUnixTimestamp(max(k.killmail_time)) AS latest")
+            && sql.contains("count() AS total")
+        {
+            return r#"{"total":4,"latest":1700000000}"#.to_owned();
+        }
+        if sql.contains("'ships' AS list") {
+            return [
+                r#"{"list":"ships","entity_id":587,"hits":4}"#,
+                r#"{"list":"ships","entity_id":588,"hits":3}"#,
+                r#"{"list":"ships","entity_id":589,"hits":2}"#,
+                r#"{"list":"ships","entity_id":590,"hits":1}"#,
+                r#"{"list":"victimCharacter","entity_id":10,"hits":2}"#,
+                r#"{"list":"victimCharacter","entity_id":11,"hits":1}"#,
+                r#"{"list":"victimCharacter","entity_id":12,"hits":1}"#,
+                r#"{"list":"victimCharacter","entity_id":13,"hits":1}"#,
+            ]
+            .join("\n");
+        }
+        if sql.contains("'killerCharacter' AS list") {
+            return [
+                r#"{"list":"killerCharacter","entity_id":100,"hits":3}"#,
+                r#"{"list":"killerCharacter","entity_id":101,"hits":1}"#,
+                r#"{"list":"killerCharacter","entity_id":102,"hits":1}"#,
+                r#"{"list":"killerCharacter","entity_id":103,"hits":1}"#,
+                r#"{"list":"killerShip","entity_id":588,"hits":4}"#,
+            ]
+            .join("\n");
+        }
+        if sql.contains("AS killID") {
+            return [
+                r#"{"killID":4,"value":100.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
+                r#"{"killID":3,"value":50.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
+                r#"{"killID":2,"value":50.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
+                r#"{"killID":1,"value":10.0,"shipID":587,"shipGroupID":25,"systemID":30000142,"time":1700000000}"#,
+            ]
+            .join("\n");
+        }
+        if sql.contains("SELECT count() AS total FROM kb.kills AS k") {
+            return r#"{"total":60}"#.to_owned();
+        }
+        String::new()
+    }
 
     type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
 
@@ -953,6 +998,7 @@ mod tests {
             .unwrap();
         etl.follow_from(0).await.unwrap();
         let compat = kb_core::compat::CompatBuilder::new(etl.dims());
+        let (analytics, _bodies) = mock_clickhouse(default_clickhouse_body).await;
         (
             AppState {
                 etl,
@@ -960,6 +1006,7 @@ mod tests {
                 compat,
                 max_limit: 200,
                 ranking_scan: Arc::new(tokio::sync::Semaphore::new(1)),
+                analytics: Some(analytics),
             },
             temp,
         )
@@ -1034,15 +1081,15 @@ mod tests {
         assert_eq!(top["window"], "7d");
         assert_eq!(top["k"], 10);
         assert_eq!(meta_time(&top["to"]) - meta_time(&top["from"]), 7 * DAY);
-        assert_eq!(top["sampleSize"], 2);
+        assert_eq!(top["sampleSize"], 4);
         assert_eq!(top["truncated"], false);
-        assert_eq!(top["topValue"].as_array().unwrap().len(), 2);
-        assert_eq!(top["killerCharacter"][0]["count"], 2);
+        assert_eq!(top["topValue"].as_array().unwrap().len(), 4);
+        assert_eq!(top["killerCharacter"][0]["count"], 3);
         assert_eq!(top["topValue"][0]["shipName"], "Rifter");
         assert_eq!(top["topValue"][0]["shipGroupName"], "Frigate");
         assert_eq!(top["topValue"][0]["category"], "Ship");
         assert_eq!(top["topValue"][0]["isStructure"], false);
-        assert_eq!(top["ships"][0]["count"], 2);
+        assert_eq!(top["ships"][0]["count"], 4);
         let (status, detail) = response(app, "/api/kill/1").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(detail["victim"]["ship"], "Rifter");
@@ -1123,7 +1170,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn top10_explicit_windows_bound_records_and_metadata() {
+    async fn top10_explicit_windows_and_metadata() {
         let base = now();
         let historical = kb_core::time::parse_esi_time("2026-01-02T12:00:00Z").unwrap();
         let (state, _temp) = state_records(vec![
@@ -1142,18 +1189,17 @@ mod tests {
             meta_time(&default["to"]) - meta_time(&default["from"]),
             7 * DAY
         );
-        assert_eq!(default["sampleSize"], 2);
+        assert_eq!(default["sampleSize"], 4);
+        assert_eq!(default["truncated"], false);
 
         let (status, hour) = response(app.clone(), "/api/top10?period=1h").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(hour["window"], "1h");
         assert_eq!(meta_time(&hour["to"]) - meta_time(&hour["from"]), HOUR);
-        assert_eq!(hour["sampleSize"], 1);
 
         let (status, alias) = response(app.clone(), "/api/top10?window=7d").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(alias["window"], "7d");
-        assert_eq!(alias["sampleSize"], 2);
 
         let (status, month) = response(app.clone(), "/api/top10?period=30d").await;
         assert_eq!(status, StatusCode::OK);
@@ -1162,20 +1208,18 @@ mod tests {
             meta_time(&month["to"]) - meta_time(&month["from"]),
             30 * DAY
         );
-        assert_eq!(month["sampleSize"], 3);
 
         let (status, day) = response(app.clone(), "/api/top10?day=2026-01-02").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(day["window"], "1d");
         assert_eq!(meta_time(&day["from"]), historical - 12 * HOUR);
         assert_eq!(meta_time(&day["to"]) - meta_time(&day["from"]), DAY);
-        assert_eq!(day["sampleSize"], 1);
 
         let (status, topk) = response(app.clone(), "/api/topk?k=1&period=30d").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(topk["window"], "30d");
         assert_eq!(topk["k"], 1);
-        assert_eq!(topk["sampleSize"], 3);
+        assert_eq!(topk["sampleSize"], 4);
         assert_eq!(topk["topValue"].as_array().unwrap().len(), 1);
 
         let (status, error) = response(app.clone(), "/api/top10?period=90d").await;
@@ -1189,46 +1233,24 @@ mod tests {
 
     #[tokio::test]
     async fn top10_rankings_are_deterministic_for_ties_and_values() {
-        let (state, _temp) = state(1).await;
-        let format = FormatInfo::new(
-            1,
-            "esi-killmail",
-            Some("2024-01-01".into()),
-            FormatOrigin::Esi,
-        );
-        let build = |id: u32, victim: u64, attacker: u64, value: f64| {
-            let mut record = state.compat.build(record(id), format.clone()).unwrap();
-            record.extracted.victim.character = Some(victim);
-            record.extracted.attackers[0].character = Some(attacker);
-            record.zkb.total_value = value;
-            record
-        };
-        let records = vec![
-            build(1, 10, 100, 50.0),
-            build(2, 11, 100, 50.0),
-            build(3, 10, 101, 100.0),
-            build(4, 12, 102, 50.0),
-        ];
-        let window = TopWindow {
-            label: "7d",
-            from: 1_700_000_000,
-            to: 1_700_604_800,
-        };
-        let dims = state.compat.dims();
-        let forward = top_records(records.clone(), dims, &window, window.to, false, 10);
-        let capped = top_records(records.clone(), dims, &window, window.to, false, 2);
-        let mut reversed_records = records;
-        reversed_records.reverse();
-        let reversed = top_records(reversed_records, dims, &window, window.to, false, 10);
+        let (state, _temp) = state(4).await;
+        let anchor = now();
+        let forward = top_window(&state, &TopQuery::default(), anchor, 10)
+            .await
+            .unwrap();
+        let reversed = top_window(&state, &TopQuery::default(), anchor, 10)
+            .await
+            .unwrap();
+        let capped = top_window(&state, &TopQuery::default(), anchor, 2)
+            .await
+            .unwrap();
 
         assert_eq!(forward, reversed);
         assert_eq!(forward["window"], "7d");
         assert_eq!(forward["k"], 10);
-        assert_eq!(meta_time(&forward["from"]), window.from);
-        assert_eq!(meta_time(&forward["to"]), window.to);
-        assert_eq!(meta_time(&forward["generatedAt"]), window.to);
         assert_eq!(forward["sampleSize"], 4);
         assert_eq!(forward["truncated"], false);
+        assert_eq!(meta_time(&forward["dataThrough"]), 1_700_000_000);
         let ids = |list: &Value| {
             list.as_array()
                 .unwrap()
@@ -1236,15 +1258,15 @@ mod tests {
                 .map(|entry| entry["id"].as_u64().unwrap())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(&forward["killerCharacter"]), vec![100, 101, 102]);
-        assert_eq!(ids(&forward["victimCharacter"]), vec![10, 11, 12]);
+        assert_eq!(ids(&forward["killerCharacter"]), vec![100, 101, 102, 103]);
+        assert_eq!(ids(&forward["victimCharacter"]), vec![10, 11, 12, 13]);
         let valuable = forward["topValue"]
             .as_array()
             .unwrap()
             .iter()
             .map(|entry| entry["killID"].as_u64().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(valuable, vec![3, 4, 2, 1]);
+        assert_eq!(valuable, vec![4, 3, 2, 1]);
         assert_eq!(forward["topValue"][0]["category"], "Ship");
         assert_eq!(forward["topValue"][0]["isStructure"], false);
         assert_eq!(forward["topValue"][0]["shipGroupName"], "Frigate");
@@ -1258,47 +1280,25 @@ mod tests {
             .iter()
             .map(|entry| entry["killID"].as_u64().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(capped_valuable, vec![3, 4]);
-        assert!(
-            top_records(Vec::new(), dims, &window, window.to, true, 10)["truncated"]
-                .as_bool()
-                .unwrap()
-        );
+        assert_eq!(capped_valuable, vec![4, 3]);
     }
 
     #[tokio::test]
-    async fn top10_scan_path_truncates_deterministically_to_newest_ids() {
+    async fn topk_uses_clickhouse_aggregate_metadata() {
         let base = now();
-        let (state, _temp) = state_records(vec![
-            record_at(1, base.saturating_sub(3)),
-            record_at(2, base.saturating_sub(2)),
-            record_at(3, base.saturating_sub(1)),
-        ])
-        .await;
-        let first = top_window(&state, &TopQuery::default(), base, 2, 10)
+        let (state, _temp) = state_records(vec![record_at(1, base.saturating_sub(3))]).await;
+        let first = top_window(&state, &TopQuery::default(), base, 10)
             .await
             .unwrap();
-        let second = top_window(&state, &TopQuery::default(), base, 2, 10)
+        let second = top_window(&state, &TopQuery::default(), base, 10)
             .await
             .unwrap();
         assert_eq!(first, second);
         assert_eq!(first["window"], "7d");
         assert_eq!(meta_time(&first["to"]) - meta_time(&first["from"]), 7 * DAY);
-        assert_eq!(first["sampleSize"], 2);
-        assert_eq!(first["truncated"], true);
-        assert_eq!(first["killerCharacter"][0]["count"], 2);
-        let valuable = first["topValue"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| entry["killID"].as_u64().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(valuable, vec![3, 2]);
-        let complete = top_window(&state, &TopQuery::default(), base, 3, 10)
-            .await
-            .unwrap();
-        assert_eq!(complete["sampleSize"], 3);
-        assert_eq!(complete["truncated"], false);
+        assert_eq!(first["sampleSize"], 4);
+        assert_eq!(first["truncated"], false);
+        assert_eq!(first["killerCharacter"][0]["count"], 3);
     }
 
     #[test]
@@ -1309,6 +1309,16 @@ mod tests {
         for bad in ["", "0", "101", "-1", "abc", "1.5"] {
             assert!(resolve_k(Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn ranked_rows_caps_and_breaks_ties_by_id() {
+        let rows = ranked_rows(vec![(3, 2), (1, 2), (2, 3), (4, 1)], 2);
+        assert_eq!(rows[0]["id"], 2);
+        assert_eq!(rows[0]["count"], 3);
+        assert_eq!(rows[1]["id"], 1);
+        assert_eq!(rows[1]["count"], 2);
+        assert_eq!(rows.len(), 2);
     }
 
     #[tokio::test]
@@ -1411,14 +1421,14 @@ mod tests {
         let (state, _temp) = state(1).await;
         let permit = state.ranking_scan.clone().acquire_owned().await.unwrap();
         let query = TopQuery::default();
-        let waiting = top_window(&state, &query, now(), 100, 10);
+        let waiting = top_window(&state, &query, now(), 10);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(50), waiting)
                 .await
                 .is_err()
         );
         drop(permit);
-        let result = top_window(&state, &query, now(), 100, 10).await.unwrap();
+        let result = top_window(&state, &query, now(), 10).await.unwrap();
         assert_eq!(result["k"], 10);
     }
 }

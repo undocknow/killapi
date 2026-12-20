@@ -1,7 +1,9 @@
 use clickhouse::Row;
 use kb_core::{
+    compat::{Space, make_zkb},
     dims::Dims,
     extract::{BAD_VALUE, ExtractError, Extracted, ExtractorRegistry},
+    prices::PriceHistory,
     store::{FormatInfo, Record},
 };
 use serde::{Deserialize, Serialize};
@@ -111,6 +113,7 @@ pub fn rows_for_extracted(
     extracted: &Extracted,
     seq: u64,
     include_items: bool,
+    value_total: Option<f64>,
 ) -> Result<RecordRows, ExtractError> {
     if extracted.id != u64::from(record.id.0) {
         return Err(ExtractError::new(BAD_VALUE));
@@ -146,7 +149,7 @@ pub fn rows_for_extracted(
         pos_y: position.and_then(|position| position.y),
         pos_z: position.and_then(|position| position.z),
         items_count: u32::try_from(extracted.items.len()).unwrap_or(u32::MAX),
-        value_total: None,
+        value_total,
         fmt: record.fmt,
         extractor_version: kb_core::extract::EXTRACTOR_VERSION,
         seq,
@@ -201,8 +204,23 @@ pub fn extract_record(
     seq: u64,
     include_items: bool,
 ) -> Result<RecordRows, ExtractError> {
+    let prices = PriceHistory::new("/nonexistent");
+    extract_record_with_prices(record, format, registry, dims, &prices, seq, include_items)
+}
+
+pub fn extract_record_with_prices(
+    record: &Record,
+    format: &FormatInfo,
+    registry: &ExtractorRegistry,
+    dims: &Dims,
+    prices: &PriceHistory,
+    seq: u64,
+    include_items: bool,
+) -> Result<RecordRows, ExtractError> {
     let extracted = registry.extract(format, &record.body, dims)?;
-    rows_for_extracted(record, &extracted, seq, include_items)
+    let space = Space::classify(dims, extracted.system, extracted.region);
+    let value_total = make_zkb(dims, prices, record, &extracted, space).total_value;
+    rows_for_extracted(record, &extracted, seq, include_items, Some(value_total))
 }
 
 #[cfg(test)]
@@ -228,7 +246,7 @@ mod tests {
         let rows = extract_record(&record, &format, &registry, &Dims::default(), 9, false).unwrap();
         assert_eq!(rows.kill.killmail_id, 42);
         assert_eq!(rows.kill.seq, 9);
-        assert_eq!(rows.kill.value_total, None);
+        assert!(rows.kill.value_total.is_some());
         assert!(rows.items.is_empty());
         assert_eq!(rows.attackers.len(), rows.kill.attackers_count as usize);
     }

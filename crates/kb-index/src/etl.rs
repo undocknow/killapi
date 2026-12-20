@@ -113,6 +113,10 @@ pub struct Etl {
 }
 
 impl Etl {
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     pub fn store(&self) -> Arc<dyn StoreView> {
         Arc::clone(&self.store)
     }

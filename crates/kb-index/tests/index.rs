@@ -15,6 +15,7 @@ use kb_core::{
     summary::KillmailSummary,
 };
 use kb_index::{
+    Analytics,
     config::Config,
     day_index::DayIndex,
     etl::Etl,
@@ -23,7 +24,10 @@ use kb_index::{
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tantivy::ReloadPolicy;
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -103,6 +107,7 @@ fn config(temp: &TempDir, store_root: &std::path::Path) -> Config {
     config.rebuild_threads = 2;
     config.commit_every_ms = 1;
     config.commit_every_docs = 100;
+    config.clickhouse_url = String::new();
     config
 }
 
@@ -802,7 +807,8 @@ async fn compatibility_cors_covers_lists_and_preflight() {
     )
     .await
     .unwrap();
-    let app = kb_index::server::router(etl, 100);
+    let (analytics, _) = mock_clickhouse(empty_clickhouse_body).await;
+    let app = kb_index::server::router_with_analytics(etl, 100, Some(analytics));
 
     for path in ["/api/killmails?limit=1", "/api/topk", "/api/top10"] {
         let response = app
@@ -908,4 +914,257 @@ async fn compatibility_cors_covers_lists_and_preflight() {
             .unwrap(),
         "x-killboard-test,x-custom"
     );
+}
+
+async fn mock_clickhouse(
+    handler: impl Fn(&str) -> String + Send + Sync + 'static,
+) -> (Arc<Analytics>, Arc<Mutex<Vec<String>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&bodies);
+    let handler = Arc::new(handler);
+    let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let bodies = Arc::clone(&captured);
+        let handler = Arc::clone(&handler);
+        async move {
+            let body = to_bytes(request.into_body(), 16 * 1024 * 1024)
+                .await
+                .unwrap();
+            let sql = String::from_utf8_lossy(&body).into_owned();
+            bodies.lock().unwrap().push(sql.clone());
+            axum::response::Response::builder()
+                .status(StatusCode::OK)
+                .body(axum::body::Body::from(handler(&sql)))
+                .unwrap()
+        }
+    });
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (
+        Arc::new(Analytics::from_url(format!("http://{addr}"))),
+        bodies,
+    )
+}
+
+fn empty_clickhouse_body(sql: &str) -> String {
+    if sql.contains("toUnixTimestamp(max(k.killmail_time)) AS latest") {
+        return r#"{"total":0,"latest":0}"#.to_owned();
+    }
+    String::new()
+}
+
+fn aggregate_clickhouse_body(sql: &str) -> String {
+    if sql.contains("SELECT toUnixTimestamp(max(killmail_time)) AS latest FROM kb.kills") {
+        return r#"{"latest":1700000000}"#.to_owned();
+    }
+    if sql.contains("toUnixTimestamp(max(k.killmail_time)) AS latest")
+        && sql.contains("count() AS total")
+    {
+        return r#"{"total":42,"latest":1700000000}"#.to_owned();
+    }
+    if sql.contains("countIf(is_kill) AS ships_destroyed") {
+        return r#"{"ships_destroyed":3,"ships_lost":1,"isk_destroyed":300.5,"isk_lost":50.0,"latest":1700000000}"#.to_owned();
+    }
+    if sql.contains("AS killmail_id") && sql.contains("LIMIT 10") {
+        return [r#"{"killmail_id":9}"#, r#"{"killmail_id":8}"#].join("\n");
+    }
+    if sql.contains("'characterID' AS kind") {
+        return [
+            r#"{"kind":"characterID","id":20}"#,
+            r#"{"kind":"characterID","id":10}"#,
+            r#"{"kind":"characterID","id":20}"#,
+            r#"{"kind":"corporationID","id":300}"#,
+            r#"{"kind":"allianceID","id":400}"#,
+            r#"{"kind":"factionID","id":500}"#,
+            r#"{"kind":"shipTypeID","id":600}"#,
+            r#"{"kind":"groupID","id":700}"#,
+        ]
+        .join("\n");
+    }
+    if sql.contains("SELECT count() AS count FROM kb.kills") {
+        return r#"{"count":96700000}"#.to_owned();
+    }
+    if sql.contains("SELECT count() AS total FROM kb.kills AS k") {
+        return r#"{"total":7}"#.to_owned();
+    }
+    if sql.contains("AS day, count() AS count") {
+        return [r#"{"day":19723,"count":2}"#, r#"{"day":19722,"count":1}"#].join("\n");
+    }
+    String::new()
+}
+
+#[tokio::test]
+async fn aggregate_routes_use_clickhouse_and_preserve_shapes() {
+    let (temp, store) = store_with_records(Vec::new());
+    let etl = Etl::open(
+        config(&temp, &temp.path().join("store")),
+        store,
+        Arc::new(Dims::default()),
+    )
+    .await
+    .unwrap();
+    let (analytics, requests) = mock_clickhouse(aggregate_clickhouse_body).await;
+    let app = kb_index::server::router_with_analytics(etl, 100, Some(analytics));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/v1/search/status")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let status: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(status["clickhouse"]["latest"], "2023-11-14T22:13:20.000Z");
+    assert!(status["clickhouse"]["lagSeconds"].is_number());
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/api/stats/character/42/kills/")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["shipsDestroyed"], 3);
+    assert_eq!(body["shipsLost"], 1);
+    assert_eq!(body["pointsDestroyed"], 3);
+    assert_eq!(body["pointsLost"], 1);
+    assert_eq!(body["iskDestroyed"], 300.5);
+    assert_eq!(body["iskLost"], 50.0);
+    assert_eq!(body["topIskKillIDs"], serde_json::json!([9, 8]));
+    assert_eq!(body["dataThrough"], "2023-11-14T22:13:20.000Z");
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/api/recentactivity/")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["characterID"], serde_json::json!([10, 20]));
+    assert_eq!(body["corporationID"], serde_json::json!([300]));
+    assert_eq!(body["allianceID"], serde_json::json!([400]));
+    assert_eq!(body["factionID"], serde_json::json!([500]));
+    assert_eq!(body["shipTypeID"], serde_json::json!([600]));
+    assert_eq!(body["groupID"], serde_json::json!([700]));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/api/killmails/count")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["link"],
+        "</api/schemas/killmails-count-response.json>; rel=\"describedBy\""
+    );
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["count"], 96_700_000);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/api/search?page=1")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["total"], 7);
+    assert_eq!(body["page"], 1);
+    assert_eq!(body["hasMore"], true);
+    assert_eq!(body["hasPrev"], false);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/api/history?year=2023")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(body["data"].as_array().unwrap().len(), 2);
+    assert_eq!(body["data"][0]["date"], "2024-01-01");
+    assert_eq!(body["data"][0]["count"], 2);
+
+    let captured = requests.lock().unwrap();
+    assert!(
+        captured
+            .iter()
+            .any(|body| body.contains("countIf(is_kill)"))
+    );
+    assert!(
+        captured
+            .iter()
+            .any(|body| body.contains("FROM kb.attackers AS a"))
+    );
+    assert!(captured.iter().any(|body| body.contains("FROM kb.kills")));
+    assert!(
+        captured
+            .iter()
+            .filter(|body| body.contains("countIf(is_kill)"))
+            .all(|body| body.contains("{p0:UInt64}"))
+    );
+}
+
+#[tokio::test]
+async fn aggregate_routes_report_unconfigured_clickhouse() {
+    let (temp, store) = store_with_records(Vec::new());
+    let etl = Etl::open(
+        config(&temp, &temp.path().join("store")),
+        store,
+        Arc::new(Dims::default()),
+    )
+    .await
+    .unwrap();
+    let app = kb_index::server::router_with_analytics(etl, 100, None);
+    for path in [
+        "/api/topk",
+        "/api/stats/character/42/kills/",
+        "/api/recentactivity/",
+        "/api/killmails/count",
+        "/api/search?page=1",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::get(path).body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["error"], "unavailable", "{path}");
+        assert!(
+            body["message"].as_str().unwrap().contains("ClickHouse"),
+            "{path}"
+        );
+    }
 }

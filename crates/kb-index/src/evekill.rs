@@ -248,12 +248,16 @@ async fn health(State(state): State<AppState>, request: Request) -> Response {
     response
 }
 
-async fn killmail_count(State(state): State<AppState>, request: Request) -> Response {
-    schema_response(
+async fn killmail_count(
+    State(state): State<AppState>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let count = state.analytics()?.killmail_count().await?;
+    Ok(schema_response(
         &request,
         "killmails-count-response",
-        json!({"count": state.etl.docs()}),
-    )
+        json!({"count": count}),
+    ))
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1560,30 +1564,14 @@ async fn history(
         let end = parse_esi_time(&format!("{:04}-01-01T00:00:00Z", year + 1))?;
         Some((start, end))
     })();
-    let params = SearchParams {
-        from: bounds.map(|(start, _)| start),
-        to: bounds.map(|(_, end)| end),
-        order: SearchOrder::Asc,
-        ..Default::default()
-    };
-    let records = scan(
-        &state.etl,
-        &state.store,
-        &state.compat,
-        params,
-        None,
-        |_| true,
-    )
-    .await?;
-    let mut counts = BTreeMap::<u32, u64>::new();
-    for record in records {
-        *counts.entry(record.extracted.time / 86_400).or_default() += 1;
-    }
+    let counts = state
+        .analytics()?
+        .history_counts(bounds.map(|(start, _)| start), bounds.map(|(_, end)| end))
+        .await?;
     let data: Vec<Value> = counts
         .into_iter()
-        .rev()
         .map(|(day, count)| {
-            let timestamp = rfc3339_millis(day * 86_400);
+            let timestamp = rfc3339_millis(day.saturating_mul(86_400));
             json!({"date": &timestamp[..10], "count": count})
         })
         .collect();

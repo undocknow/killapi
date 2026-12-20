@@ -94,50 +94,6 @@ pub(crate) async fn scan(
     Ok(output)
 }
 
-/// Read at most `limit` records from the first cursor page query. Unlike
-/// `scan`, this never follows `next`, so callers get a hard record cap.
-pub(crate) async fn scan_head(
-    etl: &Etl,
-    store: &Arc<dyn StoreView>,
-    builder: &CompatBuilder,
-    mut params: SearchParams,
-    limit: usize,
-) -> Result<(Vec<CompatRecord>, bool), ApiError> {
-    params.limit = limit.saturating_add(1).max(1);
-    let response = execute_search(etl, &params).await?;
-    let next = response.next;
-    let mut records = load_records(store, builder, response.items).await?;
-    let truncated = next.is_some() || records.len() > limit;
-    records.truncate(limit);
-    Ok((records, truncated))
-}
-
-pub(crate) async fn count(
-    etl: &Etl,
-    store: &Arc<dyn StoreView>,
-    builder: &CompatBuilder,
-    mut params: SearchParams,
-    predicate: impl Fn(&CompatRecord) -> bool,
-) -> Result<usize, ApiError> {
-    let mut count = 0;
-    params.limit = 200;
-    loop {
-        let response = execute_search(etl, &params).await?;
-        let next = response.next;
-        for record in load_records(store, builder, response.items).await? {
-            if predicate(&record) {
-                count += 1;
-            }
-        }
-        let Some(next) = next else { break };
-        match params.order {
-            SearchOrder::Desc => params.before_id = Some(next),
-            SearchOrder::Asc => params.after_id = Some(next),
-        }
-    }
-    Ok(count)
-}
-
 pub(crate) fn store_error(error: StoreError) -> ApiError {
     match error {
         StoreError::Unavailable { retry_after } => {
