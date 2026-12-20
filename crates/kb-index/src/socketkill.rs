@@ -565,7 +565,7 @@ async fn topk(
     Query(query): Query<TopQuery>,
 ) -> Result<Response, ApiError> {
     let k = resolve_k(query.k.as_deref())?;
-    let anchor = now();
+    let anchor = now() / 15 * 15;
     let value = top_window(&state, &query, anchor, k).await?;
     let mut response = Json(value).into_response();
     response.headers_mut().insert(
