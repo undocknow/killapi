@@ -65,12 +65,17 @@ pub enum Source {
     Submit = 5,
     Gapfill = 6,
     Peer = 7,
+    WarKillmails = 8,
 }
 
 impl Source {
     pub const fn lane(self) -> i64 {
         match self {
-            Self::R2z2 | Self::KillmailStream | Self::Socketkill | Self::EsiFeed => 0,
+            Self::R2z2
+            | Self::KillmailStream
+            | Self::Socketkill
+            | Self::EsiFeed
+            | Self::WarKillmails => 0,
             Self::Submit => 1,
             Self::Gapfill => 2,
             Self::Peer => 3,
@@ -86,6 +91,7 @@ impl Source {
             "submit" => Self::Submit,
             "gapfill" => Self::Gapfill,
             "peer" => Self::Peer,
+            "war_killmails" => Self::WarKillmails,
             _ => return None,
         })
     }
@@ -479,38 +485,40 @@ impl Database {
         lane_three: bool,
         lease_ms: i64,
     ) -> Result<Option<QueueItem>, sqlx::Error> {
-        let mut lanes = [0, 1, 3, 2];
-        if !lane_one {
-            lanes[1] = 3;
-            lanes[2] = 1;
-        }
-        for lane in lanes {
-            if (lane == 1 && !lane_one) || (lane == 3 && !lane_three) {
-                continue;
-            }
-            let claim = NEXT_CLAIM.fetch_add(1, Ordering::Relaxed);
-            let item = sqlx::query_as::<_, QueueItem>(
-                "UPDATE queue SET lease_until_ms = ?, claim = ?
-                 WHERE id = (
-                   SELECT id FROM queue
-                   WHERE lane = ? AND not_before_ms <= ? AND lease_until_ms <= ?
-                   ORDER BY not_before_ms, id LIMIT 1
-                 ) AND lease_until_ms <= ?
-                 RETURNING *",
-            )
+        let mut lanes: Vec<i64> = if lane_one && lane_three {
+            vec![0, 1, 3, 2]
+        } else if lane_one {
+            vec![0, 1, 2]
+        } else if lane_three {
+            vec![0, 3, 2]
+        } else {
+            vec![0, 2]
+        };
+        let claim = NEXT_CLAIM.fetch_add(1, Ordering::Relaxed);
+        let start = (claim as usize) % lanes.len();
+        lanes.rotate_left(start);
+        let placeholders = vec!["?"; lanes.len()].join(",");
+        let sql = format!(
+            "UPDATE queue SET lease_until_ms = ?, claim = ?
+             WHERE id = (
+               SELECT id FROM queue
+               WHERE lane IN ({placeholders}) AND not_before_ms <= ? AND lease_until_ms <= ?
+               ORDER BY not_before_ms, id LIMIT 1
+             ) AND lease_until_ms <= ?
+             RETURNING *"
+        );
+        let mut query = sqlx::query_as::<_, QueueItem>(sqlx::AssertSqlSafe(sql))
             .bind(now_ms.saturating_add(lease_ms))
-            .bind(claim)
-            .bind(lane)
+            .bind(claim);
+        for lane in lanes {
+            query = query.bind(lane);
+        }
+        query
             .bind(now_ms)
             .bind(now_ms)
             .bind(now_ms)
             .fetch_optional(&self.pool)
-            .await?;
-            if item.is_some() {
-                return Ok(item);
-            }
-        }
-        Ok(None)
+            .await
     }
 
     pub async fn defer(&self, id: u32, not_before_ms: i64) -> Result<bool, sqlx::Error> {
