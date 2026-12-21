@@ -25,6 +25,8 @@ use std::{
     time::Duration,
 };
 
+const QUERY_DEADLINE: Duration = Duration::from_secs(5);
+
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 struct CacheKey {
     query: String,
@@ -206,17 +208,17 @@ async fn graphql(
         ((*value).clone(), false)
     } else {
         metrics::counter!("kb_graphql_queries_total").increment(1);
-        let response =
-            tokio::time::timeout(Duration::from_millis(250), state.schema.execute(request))
-                .await
-                .map_err(|_| {
-                    ApiError::new(
-                        StatusCode::GATEWAY_TIMEOUT,
-                        "deadline_exceeded",
-                        "GraphQL query exceeded the 250 ms deadline",
-                    )
-                    .with_cache_control(CacheControl::no_store())
-                })?;
+        let response = tokio::time::timeout(QUERY_DEADLINE, state.schema.execute(request))
+            .await
+            .map_err(|_| {
+                metrics::counter!("kb_graphql_timeouts_total").increment(1);
+                ApiError::new(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "deadline_exceeded",
+                    "GraphQL query exceeded the 5s deadline",
+                )
+                .with_cache_control(CacheControl::no_store())
+            })?;
         let errors = !response.errors.is_empty();
         if errors {
             metrics::counter!("kb_graphql_query_errors_total").increment(1);
