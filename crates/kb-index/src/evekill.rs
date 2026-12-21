@@ -472,6 +472,8 @@ fn summary_from_index(dims: &Dims, summary: &KillmailSummary) -> Value {
         "solar_system_id": summary.solar_system_id,
         "solar_system_name": system_id.and_then(|id| dims.system(id)).map(|system| system.name),
         "solar_system_security": system_id.and_then(|id| dims.security(id)),
+        "constellation_id": nonzero32(summary.constellation_id),
+        "constellation_name": dims.constellation(summary.constellation_id).map(|(_, name)| name),
         "region_id": nonzero32(summary.region_id),
         "region_name": dims.region_name(summary.region_id),
     })
@@ -516,6 +518,8 @@ fn summary_value(dims: &Dims, record: &CompatRecord) -> Value {
         "solar_system_id": extracted.system,
         "solar_system_name": system_id.and_then(|id| dims.system(id)).map(|system| system.name),
         "solar_system_security": system_id.and_then(|id| dims.security(id)),
+        "constellation_id": nonzero32(extracted.constellation),
+        "constellation_name": dims.constellation(extracted.constellation).map(|(_, name)| name),
         "region_id": nonzero32(extracted.region),
         "region_name": dims.region_name(extracted.region),
     })
@@ -2399,6 +2403,7 @@ mod tests {
         assert_eq!(value["ship_name"], "Rifter");
         assert_eq!(value["ship_group_name"], "Frigate");
         assert_eq!(value["solar_system_name"], "Jita");
+        assert_eq!(value["constellation_name"], "Kimotoro");
         assert_eq!(value["region_name"], "The Forge");
         assert_eq!(value["final_blow_ship_name"], "Titan");
         assert_eq!(value["meta_group_id"], 2);
