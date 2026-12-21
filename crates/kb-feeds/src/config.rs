@@ -72,6 +72,7 @@ pub struct SocketkillConfig {
 pub struct WarKillmailsConfig {
     pub enabled: bool,
     pub base_url: String,
+    /// Additional wars to poll. The ESI war directory is always refreshed.
     pub war_ids: Vec<u64>,
     pub poll_interval_secs: u64,
     pub request_timeout_secs: u64,
@@ -189,9 +190,6 @@ impl Config {
         if self.killmail_stream.poll_timeout_secs == 0 {
             anyhow::bail!("killmail_stream.poll_timeout_secs must be greater than zero");
         }
-        if self.war_killmails.enabled && self.war_killmails.war_ids.is_empty() {
-            anyhow::bail!("war_killmails.war_ids must contain at least one war when enabled");
-        }
         if self.war_killmails.poll_interval_secs == 0
             || self.war_killmails.request_timeout_secs == 0
         {
@@ -213,7 +211,10 @@ impl Config {
                 self.killmail_stream.base_url.as_str(),
             ),
             ("socketkill.base_url", self.socketkill.base_url.as_str()),
-            ("war_killmails.base_url", self.war_killmails.base_url.as_str()),
+            (
+                "war_killmails.base_url",
+                self.war_killmails.base_url.as_str(),
+            ),
         ] {
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 anyhow::bail!("{name} must be an HTTP(S) URL");

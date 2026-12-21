@@ -100,7 +100,7 @@ fn build_peers(config: &Config) -> anyhow::Result<Vec<Arc<PeerFollower>>> {
         .collect()
 }
 
-fn build_war_killmails(config: &Config) -> anyhow::Result<Option<Arc<WarKillmailsAdapter>>> {
+fn build_war_killmails(config: &Config) -> anyhow::Result<Option<Arc<dyn FeedAdapter>>> {
     if !config.war_killmails.enabled {
         return Ok(None);
     }
@@ -114,12 +114,13 @@ fn build_war_killmails(config: &Config) -> anyhow::Result<Option<Arc<WarKillmail
         .user_agent(config.user_agent.trim())
         .connect_timeout(Duration::from_secs(10))
         .build()?;
-    Ok(Some(Arc::new(WarKillmailsAdapter::new(
+    let adapter: Arc<dyn FeedAdapter> = Arc::new(Arc::new(WarKillmailsAdapter::new(
         config.war_killmails.clone(),
         http,
         enqueuer,
         config.war_killmails_state_path(),
-    )?)))
+    )?));
+    Ok(Some(adapter))
 }
 
 pub async fn serve(config: Config) -> anyhow::Result<()> {

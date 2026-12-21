@@ -4,9 +4,9 @@ use crate::enqueue::Enqueuer;
 use crate::killmail_stream::KillmailStreamAdapter;
 use crate::r2z2::{R2z2Adapter, R2z2State};
 use crate::socketkill::SocketkillAdapter;
-use crate::war_killmails::WarKillmailsAdapter;
 use crate::state::{load_json, save_json};
 use crate::supervisor::{Supervisor, SupervisorSettings};
+use crate::war_killmails::WarKillmailsAdapter;
 use axum::extract::{Path as AxumPath, Query};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
@@ -385,20 +385,22 @@ async fn r2z2_forbidden_pauses_without_polling_storm() {
 #[tokio::test]
 async fn war_killmails_enqueues_hash_fields_and_skips_missing_hashes() {
     let (ingest, requests) = ingest_server().await;
-    let router = Router::new().route(
-        "/latest/wars/42/killmails/",
-        get(|| async {
-            Json(json!([
-                {"killmail_id": 11, "killmail_hash": hash(11)},
-                {"killmail_id": 12, "zkb": {"hash": hash(12)}},
-                {"killmail_id": 13}
-            ]))
-        }),
-    );
+    let router = Router::new()
+        .route("/latest/wars/", get(|| async { Json(json!([42])) }))
+        .route(
+            "/latest/wars/42/killmails/",
+            get(|| async {
+                Json(json!([
+                    {"killmail_id": 11, "killmail_hash": hash(11)},
+                    {"killmail_id": 12, "zkb": {"hash": hash(12)}},
+                    {"killmail_id": 13}
+                ]))
+            }),
+        );
     let upstream = Server::start(router).await;
     let directory = tempfile::tempdir().unwrap();
     let state_path = directory.path().join("war_killmails.json");
-    let adapter = Arc::new(
+    let adapter: Arc<dyn FeedAdapter> = Arc::new(Arc::new(
         WarKillmailsAdapter::new(
             WarKillmailsConfig {
                 enabled: true,
@@ -412,7 +414,7 @@ async fn war_killmails_enqueues_hash_fields_and_skips_missing_hashes() {
             state_path.clone(),
         )
         .unwrap(),
-    );
+    ));
     let cancel = CancellationToken::new();
     let task = spawn_feed(adapter, cancel.clone());
     wait_for(|| !requests.lock().unwrap().is_empty()).await;

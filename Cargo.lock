@@ -2642,6 +2642,7 @@ dependencies = [
  "bytes",
  "clap",
  "hex",
+ "httpdate",
  "kb-core",
  "kb-ingest",
  "kb-store",
