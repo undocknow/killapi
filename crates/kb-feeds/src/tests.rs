@@ -408,6 +408,7 @@ async fn war_killmails_enqueues_hash_fields_and_skips_missing_hashes() {
                 war_ids: vec![42],
                 poll_interval_secs: 1,
                 request_timeout_secs: 2,
+                request_interval_ms: 1,
             },
             reqwest::Client::new(),
             enqueuer(&ingest.url),

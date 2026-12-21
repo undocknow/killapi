@@ -76,6 +76,7 @@ pub struct WarKillmailsConfig {
     pub war_ids: Vec<u64>,
     pub poll_interval_secs: u64,
     pub request_timeout_secs: u64,
+    pub request_interval_ms: u64,
 }
 
 impl Default for Config {
@@ -162,6 +163,7 @@ impl Default for WarKillmailsConfig {
             war_ids: Vec::new(),
             poll_interval_secs: 300,
             request_timeout_secs: 30,
+            request_interval_ms: 250,
         }
     }
 }
@@ -192,6 +194,7 @@ impl Config {
         }
         if self.war_killmails.poll_interval_secs == 0
             || self.war_killmails.request_timeout_secs == 0
+            || self.war_killmails.request_interval_ms == 0
         {
             anyhow::bail!("war_killmails intervals must be greater than zero");
         }

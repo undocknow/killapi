@@ -48,6 +48,7 @@ struct WarState {
     directory_modified: Option<String>,
     directory: Vec<u64>,
     directory_not_before: u64,
+    rate_limit_not_before: u64,
     wars: BTreeMap<u64, WarCursor>,
 }
 
@@ -85,6 +86,7 @@ pub(crate) struct WarKillmailsAdapter {
     enqueuer: Arc<Enqueuer>,
     state_path: PathBuf,
     state: Mutex<WarState>,
+    next_request: Mutex<tokio::time::Instant>,
 }
 
 impl WarKillmailsAdapter {
@@ -101,7 +103,19 @@ impl WarKillmailsAdapter {
             enqueuer,
             state_path,
             state: Mutex::new(state),
+            next_request: Mutex::new(tokio::time::Instant::now()),
         })
+    }
+
+    async fn pace(&self) {
+        let next = {
+            let mut next = self.next_request.lock().await;
+            let now = tokio::time::Instant::now();
+            let scheduled = (*next).max(now);
+            *next = scheduled + Duration::from_millis(self.config.request_interval_ms);
+            scheduled
+        };
+        tokio::time::sleep_until(next).await;
     }
 
     async fn request_page(
@@ -110,6 +124,12 @@ impl WarKillmailsAdapter {
         page: u32,
         etag: Option<&str>,
     ) -> Result<reqwest::Response, FeedError> {
+        let wait_until = self.state.lock().await.rate_limit_not_before;
+        let now = crate::adapter::unix_time();
+        if wait_until > now {
+            tokio::time::sleep(Duration::from_secs(wait_until - now)).await;
+        }
+        self.pace().await;
         let url = format!(
             "{}/latest/wars/{war_id}/killmails/?datasource=tranquility&page={page}",
             self.config.base_url.trim_end_matches('/')
@@ -129,11 +149,26 @@ impl WarKillmailsAdapter {
         if let Some(modified) = modified {
             request = request.header(IF_MODIFIED_SINCE, modified);
         }
-        send(
+        let response = send(
             request,
             Duration::from_secs(self.config.request_timeout_secs),
         )
-        .await
+        .await?;
+        if response.status() == StatusCode::TOO_MANY_REQUESTS
+            || response.status() == StatusCode::IM_A_TEAPOT
+        {
+            let headers = response.headers();
+            let reset = headers
+                .get("retry-after")
+                .or_else(|| headers.get("x-esi-error-limit-reset"))
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(60);
+            let until = crate::adapter::unix_time().saturating_add(reset);
+            let mut state = self.state.lock().await;
+            state.rate_limit_not_before = state.rate_limit_not_before.max(until);
+        }
+        Ok(response)
     }
 
     async fn fetch_directory(&self) -> Result<WarDirectory, FeedError> {
@@ -148,6 +183,16 @@ impl WarKillmailsAdapter {
             drop(previous);
             return Ok(directory);
         }
+        let wait_until = previous.rate_limit_not_before;
+        drop(previous);
+        if wait_until > crate::adapter::unix_time() {
+            tokio::time::sleep(Duration::from_secs(
+                wait_until - crate::adapter::unix_time(),
+            ))
+            .await;
+        }
+        self.pace().await;
+        let previous = self.state.lock().await;
         let url = format!(
             "{}/latest/wars/?datasource=tranquility",
             self.config.base_url.trim_end_matches('/')
