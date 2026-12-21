@@ -9,6 +9,7 @@ pub(crate) enum SourceKind {
     R2z2,
     KillmailStream,
     Socketkill,
+    WarKillmails,
 }
 
 impl SourceKind {
@@ -17,6 +18,7 @@ impl SourceKind {
             "r2z2" => Some(Self::R2z2),
             "killmail_stream" => Some(Self::KillmailStream),
             "socketkill" => Some(Self::Socketkill),
+            "war_killmails" => Some(Self::WarKillmails),
             _ => None,
         }
     }
@@ -26,6 +28,7 @@ impl SourceKind {
             Self::R2z2 => "r2z2",
             Self::KillmailStream => "killmail_stream",
             Self::Socketkill => "socketkill",
+            Self::WarKillmails => "war_killmails",
         }
     }
 }

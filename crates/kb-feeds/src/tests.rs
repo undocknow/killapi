@@ -1,9 +1,10 @@
 use crate::adapter::FeedAdapter;
-use crate::config::{KillmailStreamConfig, R2z2Config, SocketkillConfig};
+use crate::config::{KillmailStreamConfig, R2z2Config, SocketkillConfig, WarKillmailsConfig};
 use crate::enqueue::Enqueuer;
 use crate::killmail_stream::KillmailStreamAdapter;
 use crate::r2z2::{R2z2Adapter, R2z2State};
 use crate::socketkill::SocketkillAdapter;
+use crate::war_killmails::WarKillmailsAdapter;
 use crate::state::{load_json, save_json};
 use crate::supervisor::{Supervisor, SupervisorSettings};
 use axum::extract::{Path as AxumPath, Query};
@@ -377,6 +378,58 @@ async fn r2z2_forbidden_pauses_without_polling_storm() {
     wait_for(|| calls.load(Ordering::SeqCst) >= 2).await;
     cancel.cancel();
     task.await.unwrap();
+    upstream.stop().await;
+    ingest.stop().await;
+}
+
+#[tokio::test]
+async fn war_killmails_enqueues_hash_fields_and_skips_missing_hashes() {
+    let (ingest, requests) = ingest_server().await;
+    let router = Router::new().route(
+        "/latest/wars/42/killmails/",
+        get(|| async {
+            Json(json!([
+                {"killmail_id": 11, "killmail_hash": hash(11)},
+                {"killmail_id": 12, "zkb": {"hash": hash(12)}},
+                {"killmail_id": 13}
+            ]))
+        }),
+    );
+    let upstream = Server::start(router).await;
+    let directory = tempfile::tempdir().unwrap();
+    let state_path = directory.path().join("war_killmails.json");
+    let adapter = Arc::new(
+        WarKillmailsAdapter::new(
+            WarKillmailsConfig {
+                enabled: true,
+                base_url: upstream.url.clone(),
+                war_ids: vec![42],
+                poll_interval_secs: 1,
+                request_timeout_secs: 2,
+            },
+            reqwest::Client::new(),
+            enqueuer(&ingest.url),
+            state_path.clone(),
+        )
+        .unwrap(),
+    );
+    let cancel = CancellationToken::new();
+    let task = spawn_feed(adapter, cancel.clone());
+    wait_for(|| !requests.lock().unwrap().is_empty()).await;
+    wait_for(|| state_path.exists()).await;
+    cancel.cancel();
+    task.await.unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests[0].source, "war_killmails");
+    assert_eq!(
+        requests[0]
+            .items
+            .iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>(),
+        vec![11, 12]
+    );
+    drop(requests);
     upstream.stop().await;
     ingest.stop().await;
 }

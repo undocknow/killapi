@@ -15,6 +15,7 @@ pub struct Config {
     pub r2z2: R2z2Config,
     pub killmail_stream: KillmailStreamConfig,
     pub socketkill: SocketkillConfig,
+    pub war_killmails: WarKillmailsConfig,
     pub peer_interval_secs: u64,
     pub peer_antientropy_secs: u64,
     pub antientropy_packs: usize,
@@ -66,6 +67,16 @@ pub struct SocketkillConfig {
     pub origin: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct WarKillmailsConfig {
+    pub enabled: bool,
+    pub base_url: String,
+    pub war_ids: Vec<u64>,
+    pub poll_interval_secs: u64,
+    pub request_timeout_secs: u64,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -78,6 +89,7 @@ impl Default for Config {
             r2z2: R2z2Config::default(),
             killmail_stream: KillmailStreamConfig::default(),
             socketkill: SocketkillConfig::default(),
+            war_killmails: WarKillmailsConfig::default(),
             peer_interval_secs: 30,
             peer_antientropy_secs: 3_600,
             antientropy_packs: 8,
@@ -141,6 +153,18 @@ impl Default for SocketkillConfig {
     }
 }
 
+impl Default for WarKillmailsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: "https://esi.evetech.net".into(),
+            war_ids: Vec::new(),
+            poll_interval_secs: 300,
+            request_timeout_secs: 30,
+        }
+    }
+}
+
 impl Config {
     pub fn state_dir(&self) -> PathBuf {
         self.data_dir.join("feeds")
@@ -165,6 +189,14 @@ impl Config {
         if self.killmail_stream.poll_timeout_secs == 0 {
             anyhow::bail!("killmail_stream.poll_timeout_secs must be greater than zero");
         }
+        if self.war_killmails.enabled && self.war_killmails.war_ids.is_empty() {
+            anyhow::bail!("war_killmails.war_ids must contain at least one war when enabled");
+        }
+        if self.war_killmails.poll_interval_secs == 0
+            || self.war_killmails.request_timeout_secs == 0
+        {
+            anyhow::bail!("war_killmails intervals must be greater than zero");
+        }
         let mut names = HashSet::new();
         for name in &self.failover.order {
             if !matches!(name.as_str(), "r2z2" | "killmail_stream" | "socketkill") {
@@ -181,6 +213,7 @@ impl Config {
                 self.killmail_stream.base_url.as_str(),
             ),
             ("socketkill.base_url", self.socketkill.base_url.as_str()),
+            ("war_killmails.base_url", self.war_killmails.base_url.as_str()),
         ] {
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 anyhow::bail!("{name} must be an HTTP(S) URL");
@@ -223,6 +256,10 @@ impl Config {
 
     pub fn killmail_stream_state_path(&self) -> PathBuf {
         self.state_dir().join("killmail_stream.json")
+    }
+
+    pub fn war_killmails_state_path(&self) -> PathBuf {
+        self.state_dir().join("war_killmails.json")
     }
 
     pub fn peer_state_path(&self, name: &str) -> PathBuf {

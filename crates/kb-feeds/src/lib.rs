@@ -7,6 +7,7 @@ mod r2z2;
 mod socketkill;
 mod state;
 mod supervisor;
+mod war_killmails;
 
 #[cfg(test)]
 mod peer_tests;
@@ -20,6 +21,7 @@ use crate::peer::PeerFollower;
 use crate::r2z2::R2z2Adapter;
 use crate::socketkill::SocketkillAdapter;
 use crate::supervisor::{Supervisor, SupervisorSettings};
+use crate::war_killmails::WarKillmailsAdapter;
 pub use config::{Config, PeerConfig};
 use kb_core::http::{Client as InternalClient, metrics_recorder, serve_metrics, shutdown_signal};
 use std::sync::Arc;
@@ -98,11 +100,34 @@ fn build_peers(config: &Config) -> anyhow::Result<Vec<Arc<PeerFollower>>> {
         .collect()
 }
 
+fn build_war_killmails(config: &Config) -> anyhow::Result<Option<Arc<WarKillmailsAdapter>>> {
+    if !config.war_killmails.enabled {
+        return Ok(None);
+    }
+    let token = std::env::var(&config.internal_token_env)
+        .ok()
+        .filter(|token| !token.is_empty())
+        .map(Arc::<str>::from);
+    let internal = InternalClient::with_token(&config.ingest_url, token)?;
+    let enqueuer = Arc::new(Enqueuer::new(internal, config.user_agent.trim()));
+    let http = reqwest::Client::builder()
+        .user_agent(config.user_agent.trim())
+        .connect_timeout(Duration::from_secs(10))
+        .build()?;
+    Ok(Some(Arc::new(WarKillmailsAdapter::new(
+        config.war_killmails.clone(),
+        http,
+        enqueuer,
+        config.war_killmails_state_path(),
+    )?)))
+}
+
 pub async fn serve(config: Config) -> anyhow::Result<()> {
     config.validate()?;
     std::fs::create_dir_all(config.state_dir())?;
     let feeds = build_feeds(&config)?;
     let peers = build_peers(&config)?;
+    let war_killmails = build_war_killmails(&config)?;
     let metrics = metrics_recorder()?;
     let supervisor = Supervisor::new(feeds, SupervisorSettings::from(&config.failover));
     let cancel = CancellationToken::new();
@@ -131,7 +156,22 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
         }
         Ok::<(), anyhow::Error>(())
     };
-    let result = tokio::try_join!(metrics_server, supervisor_task, peers_task);
+    let war_cancel = cancel.clone();
+    let war_task = async move {
+        if let Some(adapter) = war_killmails {
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(async move { while receiver.recv().await.is_some() {} });
+            tokio::select! {
+                _ = war_cancel.cancelled() => {}
+                _ = adapter.run(sender) => {}
+            }
+            adapter.flush().await;
+        } else {
+            war_cancel.cancelled().await;
+        }
+        Ok::<(), anyhow::Error>(())
+    };
+    let result = tokio::try_join!(metrics_server, supervisor_task, peers_task, war_task);
     cancel.cancel();
     signal.abort();
     let _ = signal.await;
