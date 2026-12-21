@@ -829,7 +829,7 @@ async fn detail_value(state: &AppState, record: &CompatRecord) -> Result<Value, 
         .iter()
         .map(|sibling| sibling_value(dims, sibling))
         .collect::<Vec<_>>();
-    let total_damage = extracted.attackers.iter().fold(0_u64, |total, attacker| {
+    let total_damage = extracted.attackers.iter().fold(0_i64, |total, attacker| {
         total.saturating_add(attacker.damage_done.unwrap_or(0))
     });
     Ok(json!({

@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS kb.attackers (
     faction_id UInt32,
     ship_type_id UInt32,
     weapon_type_id UInt32,
-    damage_done UInt32,
+    damage_done Int64,
     final_blow UInt8,
     security_status Float32
 )

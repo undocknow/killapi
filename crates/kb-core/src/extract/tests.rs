@@ -32,6 +32,10 @@ fn optional_u64(object: &Map<String, Value>, key: &str) -> Option<u64> {
     object.get(key).and_then(Value::as_u64)
 }
 
+fn optional_i64(object: &Map<String, Value>, key: &str) -> Option<i64> {
+    object.get(key).and_then(Value::as_i64)
+}
+
 fn optional_f64(object: &Map<String, Value>, key: &str) -> Option<f64> {
     object.get(key).and_then(Value::as_f64)
 }
@@ -135,7 +139,7 @@ fn assert_matches(raw: &Value, extracted: &Extracted, dims: &Dims) {
         assert_eq!(output.faction, optional_u64(raw, "faction_id"));
         assert_eq!(output.ship_type, optional_u64(raw, "ship_type_id"));
         assert_eq!(output.weapon_type, optional_u64(raw, "weapon_type_id"));
-        assert_eq!(output.damage_done, optional_u64(raw, "damage_done"));
+        assert_eq!(output.damage_done, optional_i64(raw, "damage_done"));
         assert_eq!(
             output.final_blow,
             raw.get("final_blow")
@@ -365,6 +369,15 @@ fn unknown_fields_are_ignored_at_every_level() {
     value["victim"]["items"] = json!([{"future_item": null, "items": [{"future_nested": "x"}]}]);
     value["attackers"] = json!([{"future_attacker": 9, "final_blow": true}]);
     let extracted = extract_value(&value, &Dims::default());
+    assert_matches(&value, &extracted, &Dims::default());
+}
+
+#[test]
+fn negative_attacker_damage_is_preserved() {
+    let mut value = minimal();
+    value["attackers"] = json!([{"damage_done": -544, "final_blow": true}]);
+    let extracted = extract_value(&value, &Dims::default());
+    assert_eq!(extracted.attackers[0].damage_done, Some(-544));
     assert_matches(&value, &extracted, &Dims::default());
 }
 

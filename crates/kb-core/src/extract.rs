@@ -95,7 +95,7 @@ pub struct Attacker {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weapon_type: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub damage_done: Option<u64>,
+    pub damage_done: Option<i64>,
     pub final_blow: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub security_status: Option<f64>,
@@ -230,7 +230,7 @@ struct RawAttacker {
     faction_id: Option<u64>,
     ship_type_id: Option<u64>,
     weapon_type_id: Option<u64>,
-    damage_done: Option<u64>,
+    damage_done: Option<i64>,
     final_blow: Option<bool>,
     security_status: Option<f64>,
 }

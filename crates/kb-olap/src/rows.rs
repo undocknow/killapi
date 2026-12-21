@@ -53,7 +53,7 @@ pub struct AttackerRow {
     pub faction_id: u32,
     pub ship_type_id: u32,
     pub weapon_type_id: u32,
-    pub damage_done: u32,
+    pub damage_done: i64,
     pub final_blow: u8,
     pub security_status: f32,
 }
@@ -166,7 +166,7 @@ pub fn rows_for_extracted(
             faction_id: id32(attacker.faction),
             ship_type_id: id32(attacker.ship_type),
             weapon_type_id: id32(attacker.weapon_type),
-            damage_done: damage(attacker.damage_done),
+            damage_done: attacker.damage_done.unwrap_or(0),
             final_blow: u8::from(attacker.final_blow),
             security_status: attacker.security_status.unwrap_or(0.0) as f32,
         })
@@ -249,5 +249,22 @@ mod tests {
         assert!(rows.kill.value_total.is_some());
         assert!(rows.items.is_empty());
         assert_eq!(rows.attackers.len(), rows.kill.attackers_count as usize);
+    }
+
+    #[test]
+    fn negative_attacker_damage_is_preserved() {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "killmail_id": 42,
+            "killmail_time": "2020-01-02T03:04:05Z",
+            "solar_system_id": 30000142,
+            "victim": {"ship_type_id": 587},
+            "attackers": [{"damage_done": -544, "final_blow": true}]
+        }))
+        .unwrap();
+        let format = FormatInfo::new(1, "esi-killmail", None, FormatOrigin::Esi);
+        let record = Record::new(42, Hash20::from_hex(&"11".repeat(20)).unwrap(), 1, body);
+        let registry = ExtractorRegistry::new();
+        let rows = extract_record(&record, &format, &registry, &Dims::default(), 9, false).unwrap();
+        assert_eq!(rows.attackers[0].damage_done, -544);
     }
 }
