@@ -35,6 +35,7 @@ const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PAGES: u32 = 10_000;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 struct WarCursor {
     pages: u32,
     etags: BTreeMap<u32, String>,
@@ -43,6 +44,7 @@ struct WarCursor {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 struct WarState {
     directory_etag: Option<String>,
     directory_modified: Option<String>,
