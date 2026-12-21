@@ -565,6 +565,18 @@ async fn top_window(
     body.insert("k".into(), json!(k));
     body.insert("sampleSize".into(), json!(data.total));
     body.insert("truncated".into(), json!(false));
+    body.insert(
+        "activity".into(),
+        json!({
+            "characters": data.activity.characters,
+            "corporations": data.activity.corporations,
+            "alliances": data.activity.alliances,
+            "ships": data.activity.ships,
+            "systems": data.activity.systems,
+            "regions": data.activity.regions,
+            "kills": data.total,
+        }),
+    );
     body.insert("topValue".into(), Value::Array(top_value));
     for key in TOP_LIST_KEYS {
         let rows = data.lists.get(*key).cloned().unwrap_or_default();
@@ -886,6 +898,9 @@ mod tests {
         }
         if sql.contains("SELECT count() AS total FROM kb.kills AS k") {
             return r#"{"total":60}"#.to_owned();
+        }
+        if sql.contains("AS characters") {
+            return r#"{"characters":3,"corporations":2,"alliances":1,"ships":4,"systems":2,"regions":1}"#.to_owned();
         }
         if sql.contains("AS killID") {
             return [
@@ -1433,6 +1448,8 @@ mod tests {
         assert_eq!(default["k"], 10);
         assert_eq!(default["sampleSize"], 4);
         assert_eq!(default["topValue"].as_array().unwrap().len(), 4);
+        assert_eq!(default["activity"]["characters"], 3);
+        assert_eq!(default["activity"]["kills"], 4);
 
         let (status, alias_headers, alias) = response_with_headers(app.clone(), "/api/top10").await;
         assert_eq!(status, StatusCode::OK);

@@ -75,9 +75,11 @@ impl Analytics {
         let queries = topk_queries(from, to, k as u32);
         let totals_fut = self.rows(&queries.totals);
         let top_value_fut = self.rows(&queries.top_value);
-        let (totals, top_value_rows, list_results) = tokio::join!(
+        let activity_fut = self.rows(&queries.activity);
+        let (totals, top_value_rows, activity_rows, list_results) = tokio::join!(
             totals_fut,
             top_value_fut,
+            activity_fut,
             async {
                 let mut results = Vec::with_capacity(queries.lists.len());
                 for chunk in queries.lists.chunks(2) {
@@ -92,6 +94,18 @@ impl Analytics {
         );
         let totals = totals?;
         let top_value_rows = top_value_rows?;
+        let activity_row = activity_rows?
+            .into_iter()
+            .next()
+            .ok_or_else(|| invalid_response("topk activity"))?;
+        let activity = ActivityCounts {
+            characters: field_u64(&activity_row, "characters")?,
+            corporations: field_u64(&activity_row, "corporations")?,
+            alliances: field_u64(&activity_row, "alliances")?,
+            ships: field_u64(&activity_row, "ships")?,
+            systems: field_u64(&activity_row, "systems")?,
+            regions: field_u64(&activity_row, "regions")?,
+        };
         let total_row = totals
             .first()
             .ok_or_else(|| invalid_response("topk totals"))?;
@@ -128,6 +142,7 @@ impl Analytics {
             top_value,
             total,
             latest,
+            activity,
         })
     }
 
@@ -251,6 +266,17 @@ pub(crate) struct TopkData {
     pub(crate) top_value: Vec<TopValueRow>,
     pub(crate) total: u64,
     pub(crate) latest: u32,
+    pub(crate) activity: ActivityCounts,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ActivityCounts {
+    pub(crate) characters: u64,
+    pub(crate) corporations: u64,
+    pub(crate) alliances: u64,
+    pub(crate) ships: u64,
+    pub(crate) systems: u64,
+    pub(crate) regions: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -405,6 +431,7 @@ pub(crate) struct TopkQueries {
     pub(crate) totals: Query,
     pub(crate) lists: Vec<(&'static str, Query)>,
     pub(crate) top_value: Query,
+    pub(crate) activity: Query,
 }
 
 pub(crate) fn topk_queries(from: u32, to: u32, k: u32) -> TopkQueries {
@@ -461,11 +488,32 @@ pub(crate) fn topk_queries(from: u32, to: u32, k: u32) -> TopkQueries {
          toUnixTimestamp(k.killmail_time) AS time \
          FROM kb.kills AS k WHERE {window} ORDER BY value DESC, killID DESC LIMIT {limit}"
     );
+    let activity_sql = format!(
+        "SELECT uniqExactIf(toUInt64(character_id), character_id != 0) AS characters, \
+         uniqExactIf(toUInt64(corporation_id), corporation_id != 0) AS corporations, \
+         uniqExactIf(toUInt64(alliance_id), alliance_id != 0) AS alliances, \
+         uniqExactIf(toUInt64(ship_type_id), ship_type_id != 0) AS ships, \
+         uniqExactIf(toUInt64(system_id), system_id != 0) AS systems, \
+         uniqExactIf(toUInt64(region_id), region_id != 0) AS regions \
+         FROM ( \
+           SELECT toUInt64(victim_character_id) AS character_id, toUInt64(victim_corporation_id) AS corporation_id, \
+                  toUInt64(victim_alliance_id) AS alliance_id, toUInt64(victim_ship_type_id) AS ship_type_id, \
+                  toUInt64(solar_system_id) AS system_id, toUInt64(region_id) AS region_id \
+           FROM kb.kills AS k WHERE {window} \
+           UNION ALL \
+           SELECT toUInt64(character_id) AS character_id, toUInt64(corporation_id) AS corporation_id, \
+                  toUInt64(alliance_id) AS alliance_id, toUInt64(ship_type_id) AS ship_type_id, \
+                  toUInt64(0) AS system_id, toUInt64(0) AS region_id \
+           FROM kb.attackers AS a WHERE {attacker_window} \
+         )"
+    );
+    let activity = builder_copy(&builder).finish(activity_sql);
     let top_value = builder.finish(top_value_sql);
     TopkQueries {
         totals,
         lists,
         top_value,
+        activity,
     }
 }
 
@@ -872,6 +920,9 @@ mod tests {
                 .contains("ORDER BY value DESC, killID DESC LIMIT {p2:UInt32}")
         );
         assert_eq!(queries.top_value.params[2].value.serialize_for_test(), "25");
+        assert!(queries.activity.sql.contains("AS characters"));
+        assert!(queries.activity.sql.contains("UNION ALL"));
+        assert!(queries.activity.sql.contains("kb.attackers AS a"));
     }
 
     #[test]
