@@ -124,6 +124,8 @@ async fn submit(
                     "queue_full",
                     "ingest queue is full",
                 ),
+                // Logs the cause and keeps SQL details out of the public body.
+                EnqueueError::Database(error) => crate::api::database_error(error),
             })?;
         new = outcome == EnqueueOutcome::Queued;
         if delay > 0 {

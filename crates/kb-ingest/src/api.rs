@@ -150,6 +150,7 @@ async fn submit(
             )
             .with_retry_after(1));
         }
+        Err(EnqueueError::Database(error)) => return Err(database_error(error)),
     };
     for outcome in outcomes {
         match outcome {
@@ -366,6 +367,7 @@ async fn enqueue(
             )
             .with_retry_after(1));
         }
+        Err(EnqueueError::Database(error)) => return Err(database_error(error)),
     };
     for outcome in outcomes {
         match outcome {
@@ -527,7 +529,7 @@ async fn queue_stats(State(ingest): State<Arc<Ingest>>) -> Result<Response, ApiE
     Ok(response)
 }
 
-fn database_error(error: sqlx::Error) -> ApiError {
+pub(crate) fn database_error(error: sqlx::Error) -> ApiError {
     tracing::error!(%error, "ingest database request failed");
     ApiError::internal("ingest database error")
 }

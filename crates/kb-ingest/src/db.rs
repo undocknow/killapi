@@ -214,9 +214,16 @@ pub enum EnqueueOutcome {
     Pending,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub enum EnqueueError {
     Full,
+    Database(sqlx::Error),
+}
+
+impl From<sqlx::Error> for EnqueueError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -305,17 +312,44 @@ impl Database {
         if items.is_empty() {
             return Ok(Vec::new());
         }
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let outcomes = match self
+            .insert_batch(&mut tx, items, source, principal, now_ms)
             .await
-            .expect("SQLite transaction");
+        {
+            Ok(outcomes) => outcomes,
+            Err(error) => {
+                if let Err(rollback) = tx.rollback().await {
+                    tracing::error!(error = %rollback, "enqueue rollback failed");
+                }
+                return Err(error);
+            }
+        };
+        let queued = outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, EnqueueOutcome::Queued))
+            .count() as i64;
+        tx.commit().await?;
+        self.stats.adjust(source.lane(), queued);
+        Ok(outcomes)
+    }
+
+    async fn insert_batch(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        items: &[(u32, Hash20)],
+        source: Source,
+        principal: Option<&str>,
+        now_ms: i64,
+    ) -> Result<Vec<EnqueueOutcome>, EnqueueError> {
         let mut remaining = (self.max_pending as i64 - self.stats.depth() as i64).max(0);
         let mut outcomes = Vec::with_capacity(items.len());
         for (id, hash) in items {
+            // Only a duplicate id means pending; other violations must surface.
             let inserted = sqlx::query(
-                "INSERT OR IGNORE INTO queue (id, lane, not_before_ms, hash, attempts, source, principal, enqueued_at_ms)
-                 VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+                "INSERT INTO queue (id, lane, not_before_ms, hash, attempts, source, principal, enqueued_at_ms)
+                 VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+                 ON CONFLICT(id) DO NOTHING",
             )
             .bind(*id as i64)
             .bind(source.lane())
@@ -324,31 +358,22 @@ impl Database {
             .bind(source as i64)
             .bind(principal)
             .bind(now_ms)
-            .execute(&mut *tx)
-            .await
-            .expect("insert queue row");
+            .execute(&mut **tx)
+            .await?;
             if inserted.rows_affected() == 0 {
                 outcomes.push(EnqueueOutcome::Pending);
                 continue;
             }
             if remaining == 0 {
-                tx.rollback().await.expect("rollback full batch");
                 return Err(EnqueueError::Full);
             }
             remaining -= 1;
             sqlx::query("DELETE FROM failed WHERE id = ?")
                 .bind(*id as i64)
-                .execute(&mut *tx)
-                .await
-                .expect("clear prior failure");
+                .execute(&mut **tx)
+                .await?;
             outcomes.push(EnqueueOutcome::Queued);
         }
-        let queued = outcomes
-            .iter()
-            .filter(|outcome| matches!(outcome, EnqueueOutcome::Queued))
-            .count() as i64;
-        tx.commit().await.expect("commit batch enqueue");
-        self.stats.adjust(source.lane(), queued);
         Ok(outcomes)
     }
 

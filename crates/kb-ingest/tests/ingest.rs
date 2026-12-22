@@ -1224,3 +1224,67 @@ async fn batch_resolve_preserves_claims_and_lane_counts() {
     assert!(db.failed_status(third.id_u32()).await.unwrap().is_none());
     db.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enqueue_database_failure_is_internal_error_on_every_route() {
+    let fixture = Fixture::new(EsiConfig::default(), 100).await;
+    let internal = internal_router(fixture.ingest.clone(), InternalAuth { token: None });
+    let public = public_router(fixture.ingest.clone());
+    let war = json!({"source": "war_killmails", "items": [pair(1)]});
+    for (queued, pending) in [(1, 0), (0, 1)] {
+        let response = call(
+            &internal,
+            internal_request("POST", "/internal/v1/enqueue", &war),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_response(response).await;
+        assert_eq!(body["queued"], queued);
+        assert_eq!(body["pending"], pending);
+    }
+
+    sqlx::query("CREATE UNIQUE INDEX test_unique_hash ON queue (hash)")
+        .execute(fixture.ingest.database().pool())
+        .await
+        .unwrap();
+    let conflicting = json!({"id": 2, "hash": hash(1).to_hex()});
+    let zkill = format!("/api/killmail/add/2/{}/", hash(1).to_hex());
+    let responses = [
+        call(
+            &internal,
+            internal_request(
+                "POST",
+                "/internal/v1/enqueue",
+                &json!({"source": "war_killmails", "items": [conflicting]}),
+            ),
+        )
+        .await,
+        call(
+            &public,
+            json_request(
+                "POST",
+                "/v1/submissions",
+                &json!({"killmails": [conflicting]}),
+            ),
+        )
+        .await,
+        call(&public, json_request("POST", &zkill, &json!({}))).await,
+    ];
+    for response in responses {
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = json_response(response).await;
+        assert_eq!(body["error"], "internal");
+        assert_eq!(body["message"], "ingest database error");
+    }
+    assert!(
+        fixture
+            .ingest
+            .database()
+            .queue_item(2)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fixture.ingest.database().depth().await.unwrap(), 1);
+    fixture.stop().await;
+}
