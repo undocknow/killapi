@@ -85,6 +85,14 @@ impl MonthlyBatch {
     pub fn items(&self) -> impl Iterator<Item = &ItemRow> {
         self.records.values().flat_map(|rows| rows.items.iter())
     }
+
+    pub fn set_seq(&mut self, seq: u64) {
+        self.seq_lo = seq;
+        self.seq_hi = seq;
+        for rows in self.records.values_mut() {
+            rows.kill.seq = seq;
+        }
+    }
 }
 
 /// Group a contiguous event batch by its killmail month and de-duplicate ids
@@ -121,6 +129,10 @@ pub fn follow_token(
 
 pub fn bulk_token(extractor_version: u16, pack: u32, generation: u32, month: u32) -> String {
     format!("bulk-v{extractor_version}-{pack}-{generation}-{month}")
+}
+
+pub fn replay_token(extractor_version: u16, digest: &str, month: u32, table: &str) -> String {
+    format!("replay-v{extractor_version}-{digest}-{month}-{table}")
 }
 
 pub fn unsealed_token(extractor_version: u16, month: u32) -> String {

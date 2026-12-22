@@ -16,5 +16,9 @@ pub async fn apply_schema(client: &Client) -> anyhow::Result<()> {
         .query_raw("ALTER TABLE kb.attackers MODIFY COLUMN IF EXISTS damage_done Int64")
         .execute()
         .await?;
+    client
+        .query_raw("ALTER TABLE kb.kills MODIFY COLUMN IF EXISTS damage_taken Int64")
+        .execute()
+        .await?;
     Ok(())
 }

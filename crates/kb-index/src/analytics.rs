@@ -76,22 +76,20 @@ impl Analytics {
         let totals_fut = self.rows(&queries.totals);
         let top_value_fut = self.rows(&queries.top_value);
         let activity_fut = self.rows(&queries.activity);
-        let (totals, top_value_rows, activity_rows, list_results) = tokio::join!(
-            totals_fut,
-            top_value_fut,
-            activity_fut,
-            async {
+        let (totals, top_value_rows, activity_rows, list_results) =
+            tokio::join!(totals_fut, top_value_fut, activity_fut, async {
                 let mut results = Vec::with_capacity(queries.lists.len());
                 for chunk in queries.lists.chunks(2) {
-                    let batch = futures_util::future::join_all(chunk.iter().map(
-                        |(_, query)| async move { self.rows(query).await },
-                    ))
+                    let batch = futures_util::future::join_all(
+                        chunk
+                            .iter()
+                            .map(|(_, query)| async move { self.rows(query).await }),
+                    )
                     .await;
                     results.extend(batch);
                 }
                 results
-            }
-        );
+            });
         let totals = totals?;
         let top_value_rows = top_value_rows?;
         let activity_row = activity_rows?
@@ -115,10 +113,10 @@ impl Analytics {
         for result in list_results {
             for row in result? {
                 let list = field_str(&row, "list")?.to_owned();
-                lists.entry(list).or_insert_with(Vec::new).push((
-                    field_u64(&row, "entity_id")?,
-                    field_u64(&row, "hits")?,
-                ));
+                lists
+                    .entry(list)
+                    .or_insert_with(Vec::new)
+                    .push((field_u64(&row, "entity_id")?, field_u64(&row, "hits")?));
             }
         }
         let top_value = top_value_rows
@@ -179,10 +177,8 @@ impl Analytics {
         to: u32,
     ) -> Result<RecentActivity, ApiError> {
         let (victim_query, attacker_query) = recent_activity_queries(from, to);
-        let (victim_rows, attacker_rows) = tokio::join!(
-            self.rows(&victim_query),
-            self.rows(&attacker_query),
-        );
+        let (victim_rows, attacker_rows) =
+            tokio::join!(self.rows(&victim_query), self.rows(&attacker_query),);
         let mut result = RecentActivity::default();
         for rows in [victim_rows?, attacker_rows?] {
             for row in rows {
@@ -464,7 +460,12 @@ pub(crate) fn topk_queries(from: u32, to: u32, k: u32) -> TopkQueries {
     let mut lists = Vec::with_capacity(2);
     let columns: Vec<(&str, &[(&str, &str)], &str, &str)> = vec![
         ("victim", &victim_lists, "kb.kills AS k", window.as_str()),
-        ("attacker", &attacker_lists, "kb.attackers AS a", attacker_window.as_str()),
+        (
+            "attacker",
+            &attacker_lists,
+            "kb.attackers AS a",
+            attacker_window.as_str(),
+        ),
     ];
     for (group, columns, table, column_window) in columns {
         let values = columns
@@ -896,20 +897,48 @@ mod tests {
             "2023-11-14 22:13:20"
         );
         assert_eq!(queries.lists.len(), 2);
-        let combined = queries.lists.iter().map(|(_, query)| query.sql.as_str()).collect::<Vec<_>>().join("\n");
+        let combined = queries
+            .lists
+            .iter()
+            .map(|(_, query)| query.sql.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         for name in [
-            "ships", "shipGroups", "systems", "regions", "victimCharacter",
-            "victimCorp", "victimAlliance", "victimFaction", "finalBlowWeapon",
-            "killerCharacter", "killerShip", "killerCorp", "killerAlliance", "killerFaction",
+            "ships",
+            "shipGroups",
+            "systems",
+            "regions",
+            "victimCharacter",
+            "victimCorp",
+            "victimAlliance",
+            "victimFaction",
+            "finalBlowWeapon",
+            "killerCharacter",
+            "killerShip",
+            "killerCorp",
+            "killerAlliance",
+            "killerFaction",
         ] {
-            assert!(combined.contains(&format!("('{name}', toUInt64(")), "missing {name}");
+            assert!(
+                combined.contains(&format!("('{name}', toUInt64(")),
+                "missing {name}"
+            );
         }
         for (_, query) in &queries.lists {
             assert!(query.sql.contains("ARRAY JOIN"));
-            assert!(query.sql.contains("ORDER BY list ASC, hits DESC, entity_id ASC"));
+            assert!(
+                query
+                    .sql
+                    .contains("ORDER BY list ASC, hits DESC, entity_id ASC")
+            );
             assert!(query.sql.contains("LIMIT {p2:UInt32} BY list"));
         }
-        let killer = &queries.lists.iter().find(|(name, _)| *name == "attacker").unwrap().1;
+        let killer = &queries
+            .lists
+            .iter()
+            .find(|(name, _)| *name == "attacker")
+            .unwrap()
+            .1;
         assert!(killer.sql.contains("kb.attackers AS a"));
         assert!(killer.sql.contains("a.killmail_time"));
         assert!(queries.top_value.sql.contains("AS killID"));
@@ -928,10 +957,30 @@ mod tests {
     #[test]
     fn stats_queries_join_attackers_on_both_keys_and_collapse_group_dims() {
         let character = stats_queries(StatsScope::Character(42));
-        assert!(character.aggregate.sql.contains("countIf(is_loss) AS ships_lost"));
-        assert!(character.aggregate.sql.contains("countIf(is_kill) AS ships_destroyed"));
-        assert!(character.aggregate.sql.contains("sumIf(value_total, is_kill) AS isk_destroyed"));
-        assert!(character.aggregate.sql.contains("k.killmail_id IN (SELECT a.killmail_id"));
+        assert!(
+            character
+                .aggregate
+                .sql
+                .contains("countIf(is_loss) AS ships_lost")
+        );
+        assert!(
+            character
+                .aggregate
+                .sql
+                .contains("countIf(is_kill) AS ships_destroyed")
+        );
+        assert!(
+            character
+                .aggregate
+                .sql
+                .contains("sumIf(value_total, is_kill) AS isk_destroyed")
+        );
+        assert!(
+            character
+                .aggregate
+                .sql
+                .contains("k.killmail_id IN (SELECT a.killmail_id")
+        );
         assert!(character.top.sql.contains("LIMIT 10"));
         assert!(
             character

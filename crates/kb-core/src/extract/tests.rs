@@ -103,7 +103,7 @@ fn assert_matches(raw: &Value, extracted: &Extracted, dims: &Dims) {
     assert_eq!(extracted.victim.faction, optional_u64(victim, "faction_id"));
     assert_eq!(
         extracted.victim.damage_taken,
-        optional_u64(victim, "damage_taken")
+        optional_i64(victim, "damage_taken")
     );
     let ship_type = victim["ship_type_id"].as_u64().unwrap();
     assert_eq!(extracted.victim.ship_type, ship_type);

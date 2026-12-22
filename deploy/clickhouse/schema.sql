@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS kb.kills (
     victim_ship_type_id UInt32,
     victim_ship_group_id UInt32,
     victim_ship_category_id UInt32,
-    damage_taken UInt32,
+    damage_taken Int64,
     attackers_count UInt16,
     npc_only UInt8,
     solo UInt8,

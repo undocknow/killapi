@@ -423,16 +423,29 @@ async fn filter_source(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
-fn ranked_rows(mut rows: Vec<(u64, u64)>, k: usize, key: &str, dims: &kb_core::dims::Dims) -> Vec<Value> {
+fn ranked_rows(
+    mut rows: Vec<(u64, u64)>,
+    k: usize,
+    key: &str,
+    dims: &kb_core::dims::Dims,
+) -> Vec<Value> {
     rows.sort_by_key(|(id, count)| (std::cmp::Reverse(*count), *id));
     rows.truncate(k);
     rows.into_iter()
         .map(|(id, count)| {
             let name = match key {
-                "ships" | "killerShip" => u32::try_from(id).ok().and_then(|id| dims.type_info(id).map(|info| info.name.to_owned())),
-                "shipGroups" => u32::try_from(id).ok().and_then(|id| dims.group(id).map(|group| group.name.to_owned())),
-                "systems" => u32::try_from(id).ok().and_then(|id| dims.system(id).map(|system| system.name.to_owned())),
-                "regions" => u32::try_from(id).ok().and_then(|id| dims.region_name(id).map(ToOwned::to_owned)),
+                "ships" | "killerShip" => u32::try_from(id)
+                    .ok()
+                    .and_then(|id| dims.type_info(id).map(|info| info.name.to_owned())),
+                "shipGroups" => u32::try_from(id)
+                    .ok()
+                    .and_then(|id| dims.group(id).map(|group| group.name.to_owned())),
+                "systems" => u32::try_from(id)
+                    .ok()
+                    .and_then(|id| dims.system(id).map(|system| system.name.to_owned())),
+                "regions" => u32::try_from(id)
+                    .ok()
+                    .and_then(|id| dims.region_name(id).map(ToOwned::to_owned)),
                 _ => None,
             };
             json!({"id": id, "count": count, "name": name})
@@ -580,7 +593,10 @@ async fn top_window(
     body.insert("topValue".into(), Value::Array(top_value));
     for key in TOP_LIST_KEYS {
         let rows = data.lists.get(*key).cloned().unwrap_or_default();
-        body.insert((*key).into(), Value::Array(ranked_rows(rows, k, key, &dims)));
+        body.insert(
+            (*key).into(),
+            Value::Array(ranked_rows(rows, k, key, &dims)),
+        );
     }
     let value = Value::Object(body);
     *cache = Some((cache_key, std::time::Instant::now(), value.clone()));
@@ -675,7 +691,7 @@ async fn kill(
 fn attacker_json(
     attacker: &kb_core::extract::Attacker,
     dims: &kb_core::dims::Dims,
-    damage_taken: Option<u64>,
+    damage_taken: Option<i64>,
     final_blow: bool,
 ) -> Value {
     let type_name = |id: Option<u64>| {
@@ -1408,7 +1424,12 @@ mod tests {
 
     #[test]
     fn ranked_rows_caps_and_breaks_ties_by_id() {
-        let rows = ranked_rows(vec![(3, 2), (1, 2), (2, 3), (4, 1)], 2, "unknown", &Default::default());
+        let rows = ranked_rows(
+            vec![(3, 2), (1, 2), (2, 3), (4, 1)],
+            2,
+            "unknown",
+            &Default::default(),
+        );
         assert_eq!(rows[0]["id"], 2);
         assert_eq!(rows[0]["count"], 3);
         assert_eq!(rows[1]["id"], 1);

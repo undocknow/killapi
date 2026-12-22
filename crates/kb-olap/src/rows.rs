@@ -23,7 +23,7 @@ pub struct KillRow {
     pub victim_ship_type_id: u32,
     pub victim_ship_group_id: u32,
     pub victim_ship_category_id: u32,
-    pub damage_taken: u32,
+    pub damage_taken: i64,
     pub attackers_count: u16,
     pub npc_only: u8,
     pub solo: u8,
@@ -102,10 +102,8 @@ fn id64(value: Option<u64>) -> u64 {
     value.unwrap_or(0)
 }
 
-fn damage(value: Option<u64>) -> u32 {
-    value
-        .map(|value| u32::try_from(value).unwrap_or(u32::MAX))
-        .unwrap_or(0)
+fn damage(value: Option<i64>) -> i64 {
+    value.unwrap_or(0)
 }
 
 pub fn rows_for_extracted(
@@ -251,6 +249,22 @@ mod tests {
         assert_eq!(rows.attackers.len(), rows.kill.attackers_count as usize);
     }
 
+    #[test]
+    fn negative_victim_damage_is_preserved() {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "killmail_id": 42,
+            "killmail_time": "2020-01-02T03:04:05Z",
+            "solar_system_id": 30000142,
+            "victim": {"ship_type_id": 587, "damage_taken": -12469},
+            "attackers": [{"damage_done": 10, "final_blow": true}]
+        }))
+        .unwrap();
+        let format = FormatInfo::new(1, "esi-killmail", None, FormatOrigin::Esi);
+        let record = Record::new(42, Hash20::from_hex(&"11".repeat(20)).unwrap(), 1, body);
+        let registry = ExtractorRegistry::new();
+        let rows = extract_record(&record, &format, &registry, &Dims::default(), 9, false).unwrap();
+        assert_eq!(rows.kill.damage_taken, -12469);
+    }
     #[test]
     fn negative_attacker_damage_is_preserved() {
         let body = serde_json::to_vec(&serde_json::json!({

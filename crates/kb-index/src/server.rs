@@ -57,7 +57,8 @@ pub(crate) struct AppState {
     pub(crate) max_limit: usize,
     pub(crate) ranking_scan: Arc<tokio::sync::Semaphore>,
     pub(crate) analytics: Option<Arc<Analytics>>,
-    pub(crate) topk_cache: Arc<tokio::sync::Mutex<Option<(String, std::time::Instant, serde_json::Value)>>>,
+    pub(crate) topk_cache:
+        Arc<tokio::sync::Mutex<Option<(String, std::time::Instant, serde_json::Value)>>>,
 }
 
 impl AppState {
@@ -397,15 +398,9 @@ mod tests {
             slow_threshold("/api/stats/character/1/kills/"),
             AGGREGATE_SLOW_LOG
         );
-        assert_eq!(
-            slow_threshold("/api/recentactivity/"),
-            AGGREGATE_SLOW_LOG
-        );
+        assert_eq!(slow_threshold("/api/recentactivity/"), AGGREGATE_SLOW_LOG);
         assert_eq!(slow_threshold("/api/kill/1"), DEFAULT_SLOW_LOG);
-        assert_eq!(
-            slow_threshold("/v1/search/killmails"),
-            DEFAULT_SLOW_LOG
-        );
+        assert_eq!(slow_threshold("/v1/search/killmails"), DEFAULT_SLOW_LOG);
     }
 
     #[tokio::test]

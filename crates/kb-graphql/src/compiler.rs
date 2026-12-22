@@ -186,15 +186,15 @@ impl FilterBuilder {
         let mut conditions = Vec::new();
         if let Some(values) = &entity.character {
             let column = side.column("character");
-            conditions.push(self.array_u64_condition(column, values));
+            conditions.push(self.array_u64_condition(column, values)?);
         }
         if let Some(values) = &entity.corporation {
             let column = side.column("corporation");
-            conditions.push(self.array_u64_condition(column, values));
+            conditions.push(self.array_u64_condition(column, values)?);
         }
         if let Some(values) = &entity.alliance {
             let column = side.column("alliance");
-            conditions.push(self.array_u64_condition(column, values));
+            conditions.push(self.array_u64_condition(column, values)?);
         }
         if let Some(values) = &entity.faction {
             let column = side.column("faction");
@@ -211,11 +211,19 @@ impl FilterBuilder {
         Ok(conditions)
     }
 
-    fn array_u64_condition(&mut self, column: &str, values: &[crate::model::Long]) -> String {
-        let array = self
-            .sql
-            .array_u64(values.iter().map(|value| value.0).collect());
-        format!("has({array}, {column})")
+    fn array_u64_condition(
+        &mut self,
+        column: &str,
+        values: &[crate::model::Long],
+    ) -> Result<String> {
+        let values = values
+            .iter()
+            .map(|value| {
+                u64::try_from(value.0).map_err(|_| Error::new("id must be a nonnegative integer"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let array = self.sql.array_u64(values);
+        Ok(format!("has({array}, {column})"))
     }
 
     fn attacker_subquery(&mut self, entity: &EntityFilter) -> Result<Option<String>> {
@@ -789,6 +797,19 @@ mod tests {
         assert!(query.sql.contains("ORDER BY value DESC, id ASC"));
     }
 
+    #[test]
+    fn negative_long_id_is_rejected_not_clamped() {
+        let filter = KillmailFilter {
+            time: time(),
+            victim: Some(EntityFilter {
+                character: Some(vec![Long(-5)]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let error = compile_killmails(Some(&filter), 50, Some(99), Order::Desc, 366).unwrap_err();
+        assert!(error.message.contains("nonnegative"), "{:?}", error);
+    }
     #[test]
     fn validations_cover_windows_grouping_and_first() {
         let mut filter = KillmailFilter {

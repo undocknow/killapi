@@ -1,7 +1,8 @@
 use crate::{
     config::Config,
     grouping::{
-        MonthlyBatch, SequencedRows, bulk_token, follow_token, group_by_month, unsealed_token,
+        MonthlyBatch, SequencedRows, bulk_token, follow_token, group_by_month, replay_token,
+        unsealed_token,
     },
     rows::{self, CountRow, RecordRows, SeqRow},
     schema::apply_schema,
@@ -19,6 +20,7 @@ use kb_core::{
     },
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::sleep;
 
@@ -84,6 +86,23 @@ pub struct Etl {
     pub tables: TableSet,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ReplayStats {
+    pub requested: usize,
+    pub duplicate_ids: usize,
+    pub found_raw: u64,
+    pub missing_raw: u64,
+    pub extracted: u64,
+    pub extract_failed: u64,
+    pub already_present: u64,
+    pub would_insert_kills: u64,
+    pub would_insert_attackers: u64,
+    pub would_insert_items: u64,
+    pub inserted_kills: u64,
+    pub inserted_attackers: u64,
+    pub inserted_items: u64,
+}
+
 #[derive(Clone, Debug)]
 pub enum TokenKind {
     Bulk {
@@ -95,6 +114,9 @@ pub enum TokenKind {
         after_id: Option<u32>,
     },
     Follow,
+    Replay {
+        digest: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -178,6 +200,79 @@ impl Etl {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Replay an explicit ID list through the normal extractor, batch grouping
+    /// and deduplicated inserts without touching the online cursor or bulk
+    /// state. Only rows missing from kb.kills are inserted. Dry-run reports
+    /// what would be written and never appends to the quarantine log.
+    pub async fn replay_ids(&self, ids: &[u32], dry_run: bool) -> Result<ReplayStats> {
+        let mut stats = ReplayStats::default();
+        let mut unique: Vec<u32> = ids.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        stats.requested = ids.len();
+        stats.duplicate_ids = ids.len() - unique.len();
+        let mut sequenced = Vec::new();
+        for id in &unique {
+            let Some(record) = self.store.view.get(*id).await? else {
+                stats.missing_raw += 1;
+                continue;
+            };
+            stats.found_raw += 1;
+            // Replay is historical, not a live event: never let a killmail
+            // ID (which is much larger than the current event sequence) move
+            // the daemon cursor forward.
+            let seq = 0;
+            match self.prepare_record_inner(seq, record, !dry_run).await? {
+                Some(rows) => {
+                    stats.extracted += 1;
+                    sequenced.push(SequencedRows { seq, rows });
+                }
+                None => {
+                    stats.extract_failed += 1;
+                }
+            }
+        }
+        let mut groups = group_by_month(sequenced);
+        let tables = &self.tables;
+        for group in groups.values_mut() {
+            let ids: Vec<u32> = group.records.keys().copied().collect();
+            let existing =
+                sql::existing_ids(&self.client, &tables.kills, group.bucket, &ids).await?;
+            stats.already_present += existing.len() as u64;
+            for id in existing {
+                group.records.remove(&id);
+            }
+            group.set_seq(0);
+            // Token only the actual IDs inserted after the anti-join, so a
+            // retry after a partial table write remains deterministic even if
+            // the input file changes.
+            let mut digest = Sha256::new();
+            digest.update(EXTRACTOR_VERSION.to_be_bytes());
+            for id in group.records.keys() {
+                digest.update(id.to_be_bytes());
+            }
+            let digest = digest.finalize()[..8]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            let token = TokenKind::Replay { digest };
+            let attackers = group.attackers().count();
+            let items = group.items().count();
+            let kills = group.kills().count();
+            if dry_run {
+                stats.would_insert_kills += kills as u64;
+                stats.would_insert_attackers += attackers as u64;
+                stats.would_insert_items += items as u64;
+            } else {
+                self.insert_batch(group, tables, &token, None).await?;
+                stats.inserted_kills += kills as u64;
+                stats.inserted_attackers += attackers as u64;
+                stats.inserted_items += items as u64;
+            }
+        }
+        Ok(stats)
     }
 
     pub async fn cursor(&self, tables: &TableSet) -> Result<u64> {
@@ -312,6 +407,15 @@ impl Etl {
     }
 
     async fn prepare_record(&self, seq: u64, record: Record) -> Result<Option<RecordRows>> {
+        self.prepare_record_inner(seq, record, true).await
+    }
+
+    async fn prepare_record_inner(
+        &self,
+        seq: u64,
+        record: Record,
+        quarantine: bool,
+    ) -> Result<Option<RecordRows>> {
         let format = match self.store.view.format(record.fmt).await? {
             Some(format) => format,
             None => FormatInfo::new(
@@ -332,8 +436,10 @@ impl Etl {
         ) {
             Ok(rows) => Ok(Some(rows)),
             Err(error) => {
-                self.quarantine
-                    .append(&format, u64::from(record.id.0), error)?;
+                if quarantine {
+                    self.quarantine
+                        .append(&format, u64::from(record.id.0), error)?;
+                }
                 metrics::counter!("kb_olap_extract_errors_total", "fmt" => format.fmt_key(), "reason" => error.reason).increment(1);
                 Ok(None)
             }
@@ -401,6 +507,9 @@ impl Etl {
                     batch.bucket.key,
                     table.as_str(),
                 ),
+                TokenKind::Replay { digest } => {
+                    replay_token(EXTRACTOR_VERSION, digest, batch.bucket.key, table.as_str())
+                }
             };
             match table {
                 Table::Attackers => {

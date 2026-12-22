@@ -527,7 +527,7 @@ fn read_summary(segment: &SegmentReader, doc: DocId, kid: u64) -> tantivy::Resul
             alliance_id: optional(segment, "v_alli", doc)?,
             faction_id: optional(segment, "v_fac", doc)?,
             ship_type_id: required(segment, "v_ship", doc)?,
-            damage_taken: optional(segment, "damage_taken", doc)?,
+            damage_taken: optional(segment, "damage_taken", doc)?.map(|value| value as i64),
         },
         final_blow,
         attackers_count: required(segment, "n_att", doc)? as usize,

@@ -281,13 +281,8 @@ impl EventBuilder {
         let summary = extracted.as_ref().map(|extracted| {
             let mut summary = KillmailSummary::from_extracted(extracted, event.hash, event.fmt);
             let space = Space::classify(&self.dims, extracted.system, extracted.region);
-            summary.total_value = Some(make_zkb(
-                &self.dims,
-                &self.prices,
-                &record,
-                extracted,
-                space,
-            ).total_value);
+            summary.total_value =
+                Some(make_zkb(&self.dims, &self.prices, &record, extracted, space).total_value);
             summary
         });
         let filter = extracted

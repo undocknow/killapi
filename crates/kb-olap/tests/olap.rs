@@ -170,6 +170,11 @@ async fn counts(etl: &Etl) -> (u64, u64, u64) {
 }
 
 #[derive(clickhouse::Row, serde::Deserialize)]
+struct SeqRow {
+    seq: u64,
+}
+
+#[derive(clickhouse::Row, serde::Deserialize)]
 struct NameRow {
     name: String,
 }
@@ -284,4 +289,73 @@ async fn large_month_anti_join_crosses_chunk_and_form_limits() {
     assert_eq!(etl.count("kb.kills").await.unwrap(), records.len() as u64);
     assert_eq!(etl.follow_from(0, &etl.tables).await.unwrap(), 3_000);
     assert_eq!(etl.count("kb.kills").await.unwrap(), records.len() as u64);
+}
+
+#[tokio::test]
+async fn replay_ids_is_idempotent_and_does_not_move_cursor() {
+    let Some(client) = test_client() else {
+        eprintln!("KB_TEST_CLICKHOUSE_URL is unset; skipping ClickHouse integration test");
+        return;
+    };
+    let _guard = CH_TEST_LOCK.lock().await;
+    reset(&client).await;
+    let (temp, store, records) = store_fixture();
+    let root = temp.path().join("store");
+    let config = config(&temp, &root);
+    let etl = Etl::new(config, store, client, Arc::new(Dims::default())).unwrap();
+
+    // Simulate a high live cursor before replay. No replay ID is allowed to
+    // raise it, and replayed rows themselves remain at seq=0.
+    etl.client
+        .query_raw("INSERT INTO kb.kills (killmail_id, killmail_time, victim_ship_type_id, seq) VALUES (4294967295, '1970-01-01 00:00:00', 0, 50000000000)")
+        .execute()
+        .await
+        .unwrap();
+    let cursor_before = etl.cursor(&etl.tables).await.unwrap();
+    assert_eq!(cursor_before, 50_000_000_000);
+    let dry = etl.replay_ids(&[1, 2, 1], true).await.unwrap();
+    assert_eq!(dry.requested, 3);
+    assert_eq!(dry.duplicate_ids, 1);
+    assert_eq!(dry.found_raw, 2);
+    assert_eq!(dry.extracted, 2);
+    assert_eq!(dry.would_insert_kills, 2);
+    assert_eq!(
+        etl.count("kb.kills").await.unwrap(),
+        1,
+        "dry run must not insert"
+    );
+
+    let ids: Vec<u32> = records.iter().map(|record| record.id.0).collect();
+    let stats = etl.replay_ids(&ids, false).await.unwrap();
+    assert_eq!(
+        etl.cursor(&etl.tables).await.unwrap(),
+        cursor_before,
+        "replay must not turn killmail IDs into a high event cursor"
+    );
+    assert_eq!(stats.found_raw, 10);
+    assert_eq!(stats.extract_failed, 0);
+    assert_eq!(stats.inserted_kills, 10);
+    let first_counts = counts(&etl).await;
+    let stats = etl.replay_ids(&ids, false).await.unwrap();
+    assert_eq!(stats.already_present, 10);
+    assert_eq!(stats.inserted_kills, 0);
+    assert_eq!(stats.inserted_attackers, 0);
+    assert_eq!(stats.inserted_items, 0);
+    assert_eq!(
+        counts(&etl).await,
+        first_counts,
+        "replay must be idempotent"
+    );
+    assert_eq!(etl.cursor(&etl.tables).await.unwrap(), cursor_before);
+    let seqs = etl
+        .client
+        .query_raw("SELECT DISTINCT seq FROM kb.kills WHERE killmail_id != 4294967295")
+        .fetch_all::<SeqRow>()
+        .await
+        .unwrap();
+    assert_eq!(seqs.len(), 1);
+    assert_eq!(seqs[0].seq, 0);
+
+    let missing = etl.replay_ids(&[999999], false).await.unwrap();
+    assert_eq!(missing.missing_raw, 1);
 }

@@ -253,7 +253,12 @@ pub fn document(
     add(fields.v_ship, victim.ship_type);
     add(fields.v_group, u64::from(victim.ship_group));
     add(fields.total_value, total_value.to_bits());
-    if let Some(value) = victim.damage_taken {
+    // Tantivy stores u64 here; a negative damage_taken is skipped instead of
+    // being wrapped, while the JSON view keeps the original signed value.
+    if let Some(value) = victim
+        .damage_taken
+        .and_then(|value| u64::try_from(value).ok())
+    {
         add(fields.damage_taken, value);
     }
 
@@ -313,3 +318,60 @@ pub fn document(
 }
 
 pub const BASIC: IndexRecordOption = IndexRecordOption::Basic;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kb_core::extract::ExtractorRegistry;
+    use kb_core::store::{FormatInfo, FormatOrigin};
+    use tantivy::schema::Value;
+
+    fn extract(body: serde_json::Value) -> (Extracted, Hash20) {
+        let format = FormatInfo::new(
+            1,
+            "esi-killmail",
+            Some("2020-01-01".into()),
+            FormatOrigin::Esi,
+        );
+        let extracted = ExtractorRegistry::new()
+            .extract(
+                &format,
+                &serde_json::to_vec(&body).unwrap(),
+                &Default::default(),
+            )
+            .unwrap();
+        (extracted, Hash20([0; 20]))
+    }
+
+    #[test]
+    fn negative_damage_skips_fast_field_and_keeps_signed_summary() {
+        let (extracted, hash) = extract(serde_json::json!({
+            "killmail_id": 42,
+            "killmail_time": "2020-01-02T03:04:05Z",
+            "solar_system_id": 30000142,
+            "victim": {"ship_type_id": 587, "damage_taken": -12469},
+            "attackers": []
+        }));
+        assert_eq!(extracted.victim.damage_taken, Some(-12469));
+        let (_, fields) = schema();
+        let doc = document(&extracted, &hash, 1, 0.0, &fields);
+        assert!(doc.get_first(fields.damage_taken).is_none());
+    }
+
+    #[test]
+    fn nonnegative_damage_is_stored() {
+        let (extracted, hash) = extract(serde_json::json!({
+            "killmail_id": 42,
+            "killmail_time": "2020-01-02T03:04:05Z",
+            "solar_system_id": 30000142,
+            "victim": {"ship_type_id": 587, "damage_taken": 12469},
+            "attackers": []
+        }));
+        let (_, fields) = schema();
+        let doc = document(&extracted, &hash, 1, 0.0, &fields);
+        assert_eq!(
+            doc.get_first(fields.damage_taken).and_then(|v| v.as_u64()),
+            Some(12469)
+        );
+    }
+}

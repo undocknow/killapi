@@ -28,6 +28,12 @@ enum Command {
         #[command(subcommand)]
         command: DimsCommand,
     },
+    ReplayIds {
+        #[arg(long)]
+        ids_file: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -58,6 +64,27 @@ async fn main() -> ExitCode {
             async {
                 let etl = Etl::open(config).await?;
                 etl.rebuild().await
+            }
+            .await
+        }
+        Command::ReplayIds { ids_file, dry_run } => {
+            async {
+                let ids: Vec<u32> = std::fs::read_to_string(&ids_file)?
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                    .map(|line| line.parse::<u32>())
+                    .collect::<std::result::Result<_, _>>()?;
+                let etl = Etl::open(config).await?;
+                let stats = etl.replay_ids(&ids, dry_run).await?;
+                println!("{}", serde_json::to_string_pretty(&stats)?);
+                anyhow::ensure!(
+                    stats.missing_raw == 0 && stats.extract_failed == 0,
+                    "{} raw-missing and {} extraction-failed IDs require review",
+                    stats.missing_raw,
+                    stats.extract_failed
+                );
+                Ok(())
             }
             .await
         }

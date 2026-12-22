@@ -62,7 +62,7 @@ pub struct Victim {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub faction: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub damage_taken: Option<u64>,
+    pub damage_taken: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<Position>,
     pub ship_type: u64,
@@ -209,7 +209,7 @@ struct RawVictim {
     corporation_id: Option<u64>,
     alliance_id: Option<u64>,
     faction_id: Option<u64>,
-    damage_taken: Option<u64>,
+    damage_taken: Option<i64>,
     position: Option<RawPosition>,
     ship_type_id: Option<u64>,
     items: Option<Vec<RawItem>>,

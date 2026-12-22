@@ -9,7 +9,7 @@ use clickhouse::Client;
 use kb_core::ids::Hash20;
 use kb_core::store::{EventKind, Record, StoreView};
 use kb_core::time::{parse_esi_time, rfc3339};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value as JsonValue;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::OnceCell;
@@ -38,21 +38,24 @@ impl ScalarType for DateTime {
     }
 }
 
+/// GraphQL Long carries i64 so signed ESI values (negative victim
+/// damage_taken) survive the scalar unchanged. Identifiers and counters
+/// remain nonnegative in practice.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Long(pub u64);
+pub struct Long(pub i64);
 
 #[Scalar(name = "Long")]
 impl ScalarType for Long {
     fn parse(value: Value) -> InputValueResult<Self> {
         match &value {
             Value::Number(value) => value
-                .as_u64()
+                .as_i64()
                 .map(Self)
-                .ok_or_else(|| InputValueError::custom("Long must be a nonnegative integer")),
+                .ok_or_else(|| InputValueError::custom("Long must be a 64-bit signed integer")),
             Value::String(value) => value
-                .parse::<u64>()
+                .parse::<i64>()
                 .map(Self)
-                .map_err(|_| InputValueError::custom("Long must be a nonnegative integer")),
+                .map_err(|_| InputValueError::custom("Long must be a 64-bit signed integer")),
             _ => Err(InputValueError::expected_type(value)),
         }
     }
@@ -199,6 +202,24 @@ pub struct OlapStatus {
     pub extractor_version: i32,
 }
 
+fn clickhouse_i64<'de, D>(deserializer: D) -> std::result::Result<i64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Integer {
+        Signed(i64),
+        Unsigned(u64),
+        String(String),
+    }
+    match Integer::deserialize(deserializer)? {
+        Integer::Signed(value) => Ok(value),
+        Integer::Unsigned(value) => i64::try_from(value).map_err(serde::de::Error::custom),
+        Integer::String(value) => value.parse().map_err(serde::de::Error::custom),
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct KillRow {
     pub killmail_id: u32,
@@ -214,7 +235,8 @@ pub struct KillRow {
     pub victim_ship_type_id: u32,
     pub victim_ship_group_id: u32,
     pub victim_ship_category_id: u32,
-    pub damage_taken: u32,
+    #[serde(deserialize_with = "clickhouse_i64")]
+    pub damage_taken: i64,
     pub attackers_count: u16,
     pub npc_only: u8,
     pub solo: u8,
@@ -286,7 +308,9 @@ impl SubscriptionRoot {
         after: Option<Long>,
     ) -> Result<impl futures_util::Stream<Item = Result<SubscriptionKillmail>>> {
         let store = self.store.clone();
-        let mut cursor = after.map_or(0, |value| value.0);
+        let mut cursor = after.map_or(Ok(0_u64), |value| {
+            u64::try_from(value.0).map_err(|_| Error::new("after must be a nonnegative integer"))
+        })?;
         Ok(async_stream::stream! {
             loop {
                 let events = store
@@ -396,7 +420,7 @@ impl Killmail {
             ship_type_id: self.row.victim_ship_type_id as i32,
             ship_group_id: nonzero_int(self.row.victim_ship_group_id),
             ship_category_id: nonzero_int(self.row.victim_ship_category_id),
-            damage_taken: Long(u64::from(self.row.damage_taken)),
+            damage_taken: Long(self.row.damage_taken),
         }
     }
 
@@ -574,12 +598,12 @@ impl QueryRoot {
         rows.into_iter()
             .map(|row| {
                 Ok(TopRow {
-                    id: Long(json_u64(row.get("id"))?),
+                    id: Long(json_i64(row.get("id"))?),
                     name: row
                         .get("name")
                         .and_then(JsonValue::as_str)
                         .map(str::to_owned),
-                    kills: Long(json_u64(row.get("kills"))?),
+                    kills: Long(json_i64(row.get("kills"))?),
                     value: json_f64(row.get("value"))?,
                 })
             })
@@ -598,8 +622,8 @@ impl QueryRoot {
             .await
             .map_err(|error| Error::new(error.to_string()))?;
         Ok(OlapStatus {
-            lag_events: Long(high_seq.saturating_sub(cursor)),
-            kills: Long(json_u64(row.get("kills"))?),
+            lag_events: Long(high_seq.saturating_sub(cursor) as i64),
+            kills: Long(json_i64(row.get("kills"))?),
             extractor_version: json_u64(row.get("extractor_version"))? as i32,
         })
     }
@@ -626,7 +650,7 @@ fn graph_int(value: u32, field: &str) -> Result<i32> {
 }
 
 fn nonzero_long(value: u64) -> Option<Long> {
-    (value != 0).then_some(Long(value))
+    (value != 0).then_some(Long(value as i64))
 }
 
 fn nonzero_int(value: u32) -> Option<i32> {
@@ -635,6 +659,21 @@ fn nonzero_int(value: u32) -> Option<i32> {
 
 fn json_error(error: serde_json::Error) -> Error {
     Error::new(format!("invalid ClickHouse response: {error}"))
+}
+
+fn json_i64(value: Option<&JsonValue>) -> Result<i64> {
+    let Some(value) = value else {
+        return Ok(0);
+    };
+    value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|value| i64::try_from(value).ok()))
+        .or_else(|| value.as_str().and_then(|value| value.parse::<i64>().ok()))
+        .ok_or_else(|| {
+            Error::new(format!(
+                "ClickHouse returned invalid signed integer: {value}"
+            ))
+        })
 }
 
 fn json_u64(value: Option<&JsonValue>) -> Result<u64> {
@@ -831,6 +870,39 @@ mod tests {
     }
 
     #[test]
+    fn negative_damage_taken_decodes_from_clickhouse_json() {
+        let row: KillRow = serde_json::from_value(serde_json::json!({
+            "killmail_id": 42,
+            "killmail_time": 0,
+            "solar_system_id": 30000142,
+            "constellation_id": 0,
+            "region_id": 0,
+            "war_id": 0,
+            "victim_character_id": 0,
+            "victim_corporation_id": 0,
+            "victim_alliance_id": 0,
+            "victim_faction_id": 0,
+            "victim_ship_type_id": 587,
+            "victim_ship_group_id": 0,
+            "victim_ship_category_id": 0,
+            "damage_taken": "-12469",
+            "attackers_count": 1,
+            "npc_only": 0,
+            "solo": 0,
+            "fb_character_id": 0,
+            "fb_corporation_id": 0,
+            "fb_alliance_id": 0,
+            "fb_faction_id": 0,
+            "fb_ship_type_id": 0,
+            "fb_weapon_type_id": 0
+        }))
+        .unwrap();
+        assert_eq!(row.damage_taken, -12469);
+        let killmail = Killmail::new(row, Arc::new(EmptyStore));
+        assert_eq!(killmail.row.damage_taken, -12469);
+    }
+
+    #[test]
     fn scalars_use_stable_utc_and_u64_json_numbers() {
         let date = DateTime::parse(Value::String("2024-01-01T00:00:00Z".into())).unwrap();
         assert_eq!(
@@ -849,7 +921,7 @@ mod tests {
                 .to_value()
                 .into_json()
                 .unwrap()
-                .as_u64(),
+                .as_i64(),
             Some(9_007_199_254_740_993)
         );
     }
